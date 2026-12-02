@@ -1,0 +1,33 @@
+# ---------------------------------------------------------------- build outputs (make cleanall removes them)
+# Vivado / Vitis HLS projects, logs, reports, bitstreams (GBs; rebuilt with `make all`)
+vivado/build/
+*.bit
+*.ltx
+*.dcp
+
+# host program binary (rebuilt with `make host`)
+vivado/host/wcbw_host
+
+# ---------------------------------------------------------------- tool scratch files
+.Xil/
+*.jou
+*.log
+*.str
+*.backup.*
+
+# Vitis / XRT run leftovers from the original Vitis example
+.ipcache/
+.run/
+_x/
+*.xclbin
+*.xo
+
+# ---------------------------------------------------------------- local notes
+TODO.md
+
+# ---------------------------------------------------------------- editors / OS
+*.swp
+*~
+.vscode/
+.DS_Store
+__pycache__/
