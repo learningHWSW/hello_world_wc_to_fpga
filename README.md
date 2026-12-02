@@ -75,3 +75,6 @@ make cleanall     # remove build/ (including the bitstream); results/ is kept
 ## Credits
 - Based on the Xilinx Vitis Accel Examples `hello_world` (Apache-2.0).
 - `vivado/rtl/` (hub and push window) and the bring-up scripts come from the ProtoXL project.
+
+## License
+Apache License 2.0, see [`LICENSE`](LICENSE).
