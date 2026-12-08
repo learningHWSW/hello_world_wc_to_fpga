@@ -1,4 +1,4 @@
-// Start-overhead v3: vadd_free (windows 4/5) is free-running (ap_ctrl_none); jobs in-band, STAT checks before / after.
+// Start-overhead v3: one cold job of the free-running vadd_free (windows 4/5) per process, then STAT (job counter).
 #include "overhead_common.h"
 
 using namespace oh;
@@ -6,8 +6,13 @@ using namespace oh;
 static const uint32_t FREE_CMD_STAT = 0x54415453u;   // must match src_push/vadd_free.cpp
 
 int main(int argc, char** argv) {
-    no_args(argc, argv);
-    Card c = open_card(SIZES.back());
+    long arg = cold_role(argc, argv);
+    // the check child (-1) runs first: STAT proves the kernel is between jobs before any data is sent
+    if (arg == -2) return run_cold(argv, "v3", {"push", "result"}, true, 1);
+
+    stop_on_signals();
+    const size_t bytes = arg > 0 ? (size_t)arg : 64;
+    Card c = open_card(bytes);
     const int W1 = 4, W2 = 5;
     alignas(64) uint32_t hdr[16] = {};
     auto push_header = [&](uint32_t lines, uint32_t cmd, uint64_t addr) {
@@ -17,58 +22,46 @@ int main(int argc, char** argv) {
         hdr[3] = (uint32_t)(addr >> 32);
         c.win.push(W1, hdr, 64);
     };
-    // STAT: the kernel writes {magic, jobs} to out line 0 (outside every timed call); false on timeout
-    auto stat = [&](uint32_t* jobs, double timeout_us, double* rt_us) -> bool {
+    // STAT: the kernel writes {magic, jobs since reset} to out line 0; false on timeout
+    auto stat = [&](uint32_t* jobs, double timeout_us) -> bool {
         c.out[0] = SENTINEL;
         c.out[1] = 0;
         _mm_mfence();
-        clk::time_point t0 = clk::now();
         push_header(0, FREE_CMD_STAT, c.out_axi);
         _mm_sfence();
         if (!wait_result(c.out, timeout_us)) return false;
-        if (rt_us) *rt_us = us_between(t0, clk::now());
         if (c.out[0] != FREE_CMD_STAT) die("vadd_free status line: bad magic " + std::to_string(c.out[0]));
         *jobs = c.out[1];
         return true;
     };
-
-    // ---- the kernel runs since the last reset: check that it is alive and between jobs
     c.win.reset(W1);
     c.win.reset(W2);
-    uint32_t jobs0 = 0;
-    double stat_us = 0;
-    if (!stat(&jobs0, 1e5, &stat_us))
-        die("vadd_free does not answer a STAT header within 100 ms: an earlier run was killed in the middle of a "
-            "job (ap_ctrl_none: no way to reset it from the host), or the bitstream has no vadd_free. "
-            "Reload: make program-overhead;" + c.win.status({W1, W2}));
-
-    Csv csv(c, "start_overhead_v3");
-    std::cout << std::fixed << std::setprecision(2);
-    std::cout << "\n==== start-overhead VERSION 3: vadd_free free-running (ap_ctrl_none), no control registers ====\n";
-    std::cout << "kernel running since reset, never started by the host; STAT round trip (header -> status line in "
-                 "host memory) "
-              << stat_us << " us, " << jobs0 << " jobs since reset; first job right after\n";
-    std::cout << "metrics, all from t0 = start of the call:  push = header (+ out address) + inputs pushed + sfence"
-                 "   result = output seen in host memory\n  (nothing else to do: result is the whole call)\n\n";
-    print_header();
-
-    // Ctrl-C / kill: finish the current call (the kernel must not stay inside a job), then the final STAT
-    stop_on_signals();
-    Checker check;
     uint32_t jobs = 0;
-    bool ok = run_inband_jobs(c, W1, W2, "vadd_free", "v3", csv, check, jobs,
-                              [&](uint32_t lines) { push_header(lines, 0, c.out_axi); },
-                              [] { return std::string(); });
 
-    // ---- final STAT: every job must have been run (the kernel counts them since reset, mod 2^32)
-    uint32_t jobs1 = 0;
-    if (!stat(&jobs1, TIMEOUT_US, nullptr)) die("vadd_free: no STAT answer after the last job;" + c.win.status({W1, W2}));
-    uint32_t done = jobs1 - jobs0;
-    std::cout << "\nSTAT: jobs since reset " << jobs0 << " -> " << jobs1 << " = " << done << " run, jobs sent = " << jobs
-              << " (no start, no ap_done: the kernel was free-running the whole time)\n";
-    if (done != jobs) {
-        std::cerr << "jobs run " << done << " != jobs sent " << jobs << "\n";
-        ok = false;
+    if (arg < 0) {   // ---- check child: is the kernel alive and between jobs?
+        if (!stat(&jobs, 1e5))
+            die("vadd_free does not answer a STAT header within 100 ms: an earlier run was killed in the middle of a "
+                "job (ap_ctrl_none: no way to reset it from the host), or the bitstream has no vadd_free. "
+                "Reload: make program-overhead;" + c.win.status({W1, W2}));
+        send_cold(c, jobs, {});
+        return 0;
     }
-    return finish(c, {W1, W2}, check, jobs, csv, ok);
+
+    // ---- child: one cold job of `arg` bytes per buffer (the previous process ended with a STAT: kernel idle)
+    const volatile uint32_t* last = c.out + bytes / 4 - 1;
+    prepare_call(c, bytes);
+    clk::time_point t0 = clk::now();
+    push_header((uint32_t)(bytes / 64), 0, c.out_axi);
+    push_inputs(c, W1, W2, bytes);
+    clk::time_point tp = clk::now();
+    if (!wait_result(last, TIMEOUT_US))
+        die("no result from vadd_free after 5 s (size " + size_label(bytes) + ");" + c.win.status({W1, W2}));
+    clk::time_point tr = clk::now();
+
+    Checker check;
+    check(c, bytes, 0);
+    if (!stat(&jobs, TIMEOUT_US)) die("vadd_free: no STAT answer after the job;" + c.win.status({W1, W2}));
+    if (check.bad || !c.win.check({W1, W2})) return 1;
+    send_cold(c, jobs, {us_between(t0, tp), us_between(t0, tr)});
+    return 0;
 }

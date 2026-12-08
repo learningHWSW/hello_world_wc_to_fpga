@@ -18,9 +18,11 @@
 #include <iostream>
 #include <regex>
 #include <sched.h>
+#include <sstream>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <vector>
 
@@ -49,7 +51,7 @@ static const double TIMEOUT_US = 5e6;                   // no result / ap_done a
     std::cerr << "ERROR: " << m << "\n";
     std::exit(2);
 }
-static double us_between(clk::time_point a, clk::time_point b) {
+inline double us_between(clk::time_point a, clk::time_point b) {
     return std::chrono::duration<double, std::micro>(b - a).count();
 }
 inline void sleep_us(double us) {
@@ -67,7 +69,7 @@ inline void stop_on_signals() {
 }
 
 // ------------------------------------------------------------------ host memory
-static uint64_t phys_of(void* va) {
+inline uint64_t phys_of(void* va) {
     int fd = open("/proc/self/pagemap", O_RDONLY);
     if (fd < 0) die("open /proc/self/pagemap");
     uint64_t ent = 0;
@@ -178,7 +180,7 @@ struct Kernel {
 };
 
 // poll a host-memory word written by the FPGA until it differs from the sentinel; false on timeout
-static inline bool wait_result(const volatile uint32_t* p, double timeout_us) {
+inline bool wait_result(const volatile uint32_t* p, double timeout_us) {
     clk::time_point first{};
     for (uint64_t t = 0; *p == SENTINEL; t++) {
         if ((t & 0xFFFF) == 0xFFFF) {
@@ -214,7 +216,7 @@ struct Card {
     Kernel kernel(uint64_t off) { return Kernel{bar2 + off}; }
 };
 
-static int pick_cpu(const std::string& bdf) {   // last CPU of the card's local_cpulist (e.g. "0-15,32-47" -> 47)
+inline int pick_cpu(const std::string& bdf) {   // last CPU of the card's local_cpulist (e.g. "0-15,32-47" -> 47)
     std::string l = links::rd_file("/sys/bus/pci/devices/" + bdf + "/local_cpulist");
     size_t k = l.find_last_of(",-");
     std::string last = k == std::string::npos ? l : l.substr(k + 1);
@@ -226,7 +228,7 @@ static int pick_cpu(const std::string& bdf) {   // last CPU of the card's local_
     return cpu;
 }
 
-static Card open_card(size_t max_bytes) {   // max_bytes: largest buffer to fill with test data
+inline Card open_card(size_t max_bytes) {   // max_bytes: largest buffer to fill with test data
     Card c;
     c.L = links::open_links("", "", false, std::cout);
     c.cpu = pick_cpu(c.L.a.bdf);
@@ -261,12 +263,12 @@ static Card open_card(size_t max_bytes) {   // max_bytes: largest buffer to fill
 }
 
 // untimed preparation before every call: out = sentinel, then all stores done
-static void prepare_call(Card& c, size_t bytes) {
+inline void prepare_call(Card& c, size_t bytes) {
     std::fill(c.out, c.out + std::max<size_t>(bytes / 4, 1), SENTINEL);
     _mm_mfence();
 }
 // timed: push in1 / in2 into windows w1 / w2, interleaved in CHUNK pieces (the kernel consumes them in lockstep)
-static inline void push_inputs(Card& c, int w1, int w2, size_t bytes) {
+inline void push_inputs(Card& c, int w1, int w2, size_t bytes) {
     for (size_t off = 0; off < bytes; off += CHUNK) {
         size_t n = std::min(CHUNK, bytes - off);
         c.win.push(w1, reinterpret_cast<const uint8_t*>(c.src1) + off, n);
@@ -276,7 +278,7 @@ static inline void push_inputs(Card& c, int w1, int w2, size_t bytes) {
 }
 // Check out == in1 + in2: OK, LATE (words landed after the last one: "result" time optimistic) or BAD.
 enum class Check { OK, LATE, BAD };
-static Check check_result(const Card& c, size_t bytes, size_t* bad) {
+inline Check check_result(const Card& c, size_t bytes, size_t* bad) {
     if (std::memcmp(c.out, c.ref, bytes) == 0) return Check::OK;
     clk::time_point t = clk::now();
     while (us_between(t, clk::now()) < 100) {
@@ -317,7 +319,7 @@ struct Series {   // one metric of one size: the first call and the warm calls a
     Series(const char* m) : metric(m) {}
 };
 // store call it's values, one per series (call 0 = the first call of the size, the rest = warm calls)
-static void record(std::vector<Series>& ss, int it, std::initializer_list<double> v) {
+inline void record(std::vector<Series>& ss, int it, std::initializer_list<double> v) {
     auto s = ss.begin();
     for (double x : v) {
         if (it == 0) s->first = x;
@@ -328,7 +330,7 @@ static void record(std::vector<Series>& ss, int it, std::initializer_list<double
 struct Summary {
     double min, median, mean, p99, max;
 };
-static Summary summarize(std::vector<double> v) {
+inline Summary summarize(std::vector<double> v) {
     if (v.empty()) return {NAN, NAN, NAN, NAN, NAN};
     std::sort(v.begin(), v.end());
     double sum = 0;
@@ -338,18 +340,18 @@ static Summary summarize(std::vector<double> v) {
     size_t k99 = (size_t)std::ceil(0.99 * n);
     return {v.front(), med, sum / n, v[std::max<size_t>(k99, 1) - 1], v.back()};
 }
-static std::string size_label(size_t b) {
+inline std::string size_label(size_t b) {
     if (b >= (1u << 20) && b % (1u << 20) == 0) return std::to_string(b >> 20) + " MiB";
     if (b >= 1024 && b % 1024 == 0) return std::to_string(b >> 10) + " KiB";
     return std::to_string(b) + " B";
 }
-static void print_header() {
+inline void print_header() {
     std::cout << std::setw(9) << "buf size" << "  " << std::left << std::setw(10) << "metric" << std::right
               << std::setw(11) << "first" << std::setw(10) << "min" << std::setw(10) << "median" << std::setw(10)
               << "mean" << std::setw(10) << "p99" << std::setw(11) << "max" << std::setw(12) << "first-med"
               << "   (us; first = 1st call of the size, the rest over the warm calls)\n";
 }
-static void report(std::ostream& csv, const std::string& version, const std::string& variant, size_t bytes,
+inline void report(std::ostream& csv, const std::string& version, const std::string& variant, size_t bytes,
                    const std::vector<Series>& ss) {
     std::cout << std::fixed << std::setprecision(2);
     for (const Series& s : ss) {
@@ -377,45 +379,114 @@ struct Csv {
         f << CSV_HEADER;
     }
 };
-// final checks shared by all versions: windows (no errors, every pushed line consumed), results, CSV written
-inline int finish(Card& c, std::initializer_list<int> wins, Checker& check, long calls, Csv& csv, bool ok) {
-    std::cout << "window state:" << c.win.status(wins) << "\n";
-    if (!c.win.check(wins)) ok = false;
-    if (!check.summary(calls)) ok = false;
-    csv.f.flush();
-    if (!csv.f) die("writing " + csv.path + " failed");
-    std::cout << "Results written to " << csv.path << "\n" << (ok ? "TEST PASSED\n" : "TEST FAILED\n");
-    return ok ? 0 : 1;
-}
+// ------------------------------------------------------------------ cold runs (start-overhead v1 / v2 / v3)
+// Only the first call of a process is cold, so every measured call runs in a fresh process: the program runs
+// itself again with "--cold-child <bytes>" (or -1: a check only), RUNS times per size, and collects the results.
+static const int RUNS = 50;   // cold runs (processes) per size
 
-// Versions 2 / 3: each call = header line + in1 / in2 [push], output seen [result]; false if interrupted.
-template <class PushHeader, class Diag>
-static bool run_inband_jobs(Card& c, int w1, int w2, const char* kernel, const char* version, Csv& csv,
-                            Checker& check, uint32_t& jobs, PushHeader push_header, Diag diag) {
+// -2 in the parent (no arguments), else the child's argument
+inline long cold_role(int argc, char** argv) {
+    if (argc == 1) return -2;
+    if (argc == 3 && std::string(argv[1]) == "--cold-child") return std::stol(argv[2]);
+    die(std::string(argv[0]) + " takes no arguments (settings are fixed in the source)");
+}
+// child: hand the CSV name suffix, a counter and this run's metrics to the parent (fd 3)
+inline void send_cold(const Card& c, uint64_t count, std::initializer_list<double> v) {
+    std::string sfx = c.L.suffix() + (c.is_wc ? "" : "_NOT_WC");
+    dprintf(3, "%s %llu", sfx.empty() ? "-" : sfx.c_str(), (unsigned long long)count);
+    for (double x : v) dprintf(3, " %.4f", x);
+    dprintf(3, "\n");
+}
+struct ColdResult {
+    std::string suffix;
+    uint64_t count = 0;
+    std::vector<double> v;
+};
+// parent: run this program as a fresh child process (stdout silenced, stderr kept); die if it fails
+inline ColdResult run_child(char** argv, long arg) {
+    std::cout.flush();   // the child's messages come after ours
+    int fd[2];
+    if (pipe(fd) != 0) die("pipe");
+    pid_t pid = fork();
+    if (pid < 0) die("fork");
+    if (pid == 0) {
+        dup2(fd[1], 3);
+        int null = open("/dev/null", O_WRONLY);
+        dup2(null, 1);
+        execl("/proc/self/exe", argv[0], "--cold-child", std::to_string(arg).c_str(), (char*)nullptr);
+        _exit(127);
+    }
+    close(fd[1]);
+    std::string out;
+    char buf[512];
+    for (ssize_t n; (n = read(fd[0], buf, sizeof buf)) > 0;) out.append(buf, n);
+    close(fd[0]);
+    int st = 0;
+    waitpid(pid, &st, 0);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || out.empty())
+        die("cold run (" + (arg < 0 ? std::string("check") : size_label(arg)) + ") failed, see the message above");
+    std::istringstream is(out);
+    ColdResult r;
+    is >> r.suffix >> r.count;
+    if (r.suffix == "-") r.suffix.clear();
+    for (double x; is >> x;) r.v.push_back(x);
+    return r;
+}
+// parent: RUNS cold runs per size -> results/start_overhead_cold_<version>.csv. check_first: one check child before
+// them (v3). count_step > 0: the counter each run reports must grow by exactly that from run to run (v3: job count).
+inline int run_cold(char** argv, const char* version, const std::vector<const char*>& metrics, bool check_first,
+                    uint64_t count_step) {
+    stop_on_signals();   // Ctrl-C: the running child finishes its call, then the parent stops
+    std::cout << std::fixed << std::setprecision(2);
+    std::cout << "==== start-overhead " << version << ": cold calls, " << RUNS
+              << " runs per size, each the first call of a fresh process ====\n";
+    uint64_t prev = 0;
+    bool have_prev = false;
+    if (check_first) {
+        prev = run_child(argv, -1).count;
+        have_prev = true;
+    }
+    std::ofstream csv;
+    std::string path;
+    std::cout << std::setw(9) << "buf size" << "  " << std::left << std::setw(8) << "metric" << std::right
+              << std::setw(10) << "min" << std::setw(10) << "median" << std::setw(10) << "mean" << std::setw(10) << "p99"
+              << std::setw(10) << "max" << "   (us from the start of the call)\n";
     for (size_t bytes : SIZES) {
-        const volatile uint32_t* last = c.out + bytes / 4 - 1;
-        std::vector<Series> ss = {{"push"}, {"result"}};
-        for (int it = 0; it <= ITERS && !g_stop; ++it) {
-            prepare_call(c, bytes);
-            clk::time_point t0 = clk::now();
-            push_header((uint32_t)(bytes / 64));
-            push_inputs(c, w1, w2, bytes);
-            clk::time_point tp = clk::now();
-            if (!wait_result(last, TIMEOUT_US))
-                die(std::string("no result from ") + kernel + " after 5 s (size " + size_label(bytes) + ", job " +
-                    std::to_string(jobs + 1) + diag() + ");" + c.win.status({w1, w2}));
-            clk::time_point tr = clk::now();
-            ++jobs;
-            record(ss, it, {us_between(t0, tp), us_between(t0, tr)});
-            check(c, bytes, it);
+        std::vector<std::vector<double>> vals(metrics.size());
+        for (int r = 0; r < RUNS && !g_stop; ++r) {
+            ColdResult res = run_child(argv, (long)bytes);
+            if (res.v.size() != metrics.size()) die("cold run: expected " + std::to_string(metrics.size()) + " values");
+            if (count_step && have_prev && res.count != prev + count_step)
+                die("job counter " + std::to_string(res.count) + ", expected " + std::to_string(prev + count_step));
+            prev = res.count;
+            have_prev = true;
+            for (size_t m = 0; m < metrics.size(); ++m) vals[m].push_back(res.v[m]);
+            if (!csv.is_open()) {
+                if (mkdir(OUTDIR.c_str(), 0755) != 0 && errno != EEXIST) die("cannot create " + OUTDIR);
+                path = OUTDIR + "/start_overhead_cold_" + version + res.suffix + ".csv";
+                csv.open(path);
+                if (!csv) die("cannot write " + path);
+                csv << "version,bytes_per_buffer,metric,runs,min_us,median_us,mean_us,p99_us,max_us\n";
+            }
         }
         if (g_stop) {
             std::cout << "interrupted (partial size not reported)\n";
-            return false;
+            return 1;
         }
-        report(csv.f, version, "default", bytes, ss);
+        for (size_t m = 0; m < metrics.size(); ++m) {
+            Summary s = summarize(vals[m]);
+            std::cout << std::setw(9) << size_label(bytes) << "  " << std::left << std::setw(8) << metrics[m]
+                      << std::right << std::setw(10) << s.min << std::setw(10) << s.median << std::setw(10) << s.mean
+                      << std::setw(10) << s.p99 << std::setw(10) << s.max << "\n";
+            csv << std::fixed << std::setprecision(3) << version << "," << bytes << "," << metrics[m] << ","
+                << vals[m].size() << "," << s.min << "," << s.median << "," << s.mean << "," << s.p99 << "," << s.max
+                << "\n";
+        }
+        csv.flush();
     }
-    return true;
+    if (!csv) die("writing " + path + " failed");
+    std::cout << "Results written to " << path << "\nTEST PASSED (every run's output checked)\n";
+    return 0;
 }
 
 }  // namespace oh

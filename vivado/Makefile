@@ -37,7 +37,7 @@ OH_HOSTS      = host/start_overhead_v1 host/start_overhead_v2 host/start_overhea
 # CSV names follow the layout the host programs DETECT (link B 10ee:9f44 present -> _gen4x8x4), so compare reads
 # what run-v* just wrote even without PCIE=...; an explicit PCIE= on the command line wins
 RUN_PSFX      = $(if $(filter command line environment,$(origin PCIE)),$(PSFX),$(if $(shell grep -lx 0x9f44 /sys/bus/pci/devices/*/device 2>/dev/null),_gen4x8x4,))
-OH_CSVS       = $(foreach v,1 2 3,$(OUT)/start_overhead_v$(v)$(RUN_PSFX).csv)
+OH_CSVS       = $(foreach v,1 2 3,$(OUT)/start_overhead_cold_v$(v)$(RUN_PSFX).csv)
 
 define HELP_TEXT
 Vivado flow: CPU write-combining pushes through BAR0 -> hub -> push windows 0/1 -> vadd_push.
@@ -92,9 +92,9 @@ Kernel-start overhead test (bitstream $(OH_BIT).bit = vadd_push on windows 0/1 +
   make host-overhead      -> $(OH_HOSTS)
   make status-overhead    bitstream present? timing of the last overhead build
   make program-overhead   sudo: load $(OH_BITFILE) (hw/bringup.sh, same checks as make program)
-  make run-v1             sudo: version 1 -> $(OUT)/start_overhead_v1$(RUN_PSFX).csv
-  make run-v2             sudo: version 2 -> $(OUT)/start_overhead_v2$(RUN_PSFX).csv
-  make run-v3             sudo: version 3 -> $(OUT)/start_overhead_v3$(RUN_PSFX).csv
+  make run-v1             sudo: version 1, cold calls -> $(OUT)/start_overhead_cold_v1$(RUN_PSFX).csv
+  make run-v2             sudo: version 2, cold calls -> $(OUT)/start_overhead_cold_v2$(RUN_PSFX).csv
+  make run-v3             sudo: version 3, cold calls -> $(OUT)/start_overhead_cold_v3$(RUN_PSFX).csv
   make compare            v1 vs v2 (vs v3, if its CSV exists) from the CSVs (host/compare_overhead.py)
   make run-overhead       run-v1 + run-v2 + run-v3 + compare
   Session: make all-overhead && make program-overhead && make run-overhead && make restore

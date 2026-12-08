@@ -48,18 +48,23 @@ One bitstream (`make all-overhead`) holds three kernels, so all versions share t
 | | v1 `vadd_push` | v2 `vadd_persist` | v3 `vadd_free` |
 |---|---|---|---|
 | control | `ap_ctrl_chain` | `ap_ctrl_chain` | `ap_ctrl_none` (no registers) |
-| launch | args + `ap_start` every call, then `ap_done` + `ap_continue` | `ap_start` once, then a header line per job | never: runs from reset, header per job |
-| end check | `ap_done` | STOP → `jobs_done` | STAT before / after |
+| launch | args + `ap_start` (timed), then `ap_done` + `ap_continue` | `ap_start` before the call (untimed), job = header line + data | never: runs from reset, job = header line + data |
+| end check | `ap_done` | STOP → `jobs_done` = 1 | STAT → job counter + 1 |
 
-All three detect the result the same way: the last word of `out` in host memory changes from a sentinel. Per size:
-one first call + 1000 warm calls. Metrics (µs from the call's start): `push`, `result`; v1 also `start`, `done`, `call`.
+All three detect the result the same way: the last word of `out` in host memory changes from a sentinel.
 
-Measured (gen4x8x4, 64 B, median): v1 call 2.68 µs, v1 result 1.68, v2 1.28, v3 1.25. Only the very first call of
-a run costs more (+0.7 … 1.2 µs, mostly in the CPU-side push).
+**Cold calls only.** Only the first call of a process is cold, so every measured call runs in its own fresh
+process. Each program runs itself again 50 times per size (64 B … 1 MiB), and each child makes one call, checks it
+and reports. Metrics are µs from the start of the call: `push`, `result`; v1 also has `start`, `done`, `call`.
+CSVs: `results/start_overhead_cold_v{1,2,3}.csv` (min / median / mean / p99 / max over the 50 runs).
+- v2 starts its kernel in each child (untimed), then stops it after the job.
+- v3 runs one STAT check first. Each child ends with a STAT, so every job is counted, and the next child knows the
+  kernel is idle before it sends data.
 ```
-make program-overhead && make run-overhead    # -> results/start_overhead_v{1,2,3}.csv + compare table
+make program-overhead && make run-overhead    # all three + compare table (start cost, call cost, v2 - v3)
 ```
 v3 can't be reset from the host: if it is killed mid-job, reload with `make program-overhead`.
+Earlier warm-loop results (first call + 1000 warm calls) are in `results/start_overhead_v{1,2,3}*.csv`.
 
 ## WC write → FPGA latency (`wc_latency`)
 Works with any bitstream. Push window 0 is put in discard mode. Each call times a single `LINES_IN` read (`read`),
