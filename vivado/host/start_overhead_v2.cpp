@@ -7,12 +7,8 @@ using namespace oh;
 static const uint32_t PERSIST_CMD_STOP = 0x53544f50u;   // must match src_push/vadd_persist.cpp
 
 int main(int argc, char** argv) {
-    Opts o;
-    o.sizes = parse_sizes("64,256,1K,4K,16K,64K,256K,1M");
-    parse_args(o, argc, argv, "[options]\n", [](const std::string&, auto&) { return false; });
-    forbid_zero_size(o, "version 2");
-
-    Card c = open_card(o);
+    no_args(argc, argv);
+    Card c = open_card(SIZES.back());
     Kernel k = c.kernel(K_PERSIST);
     const int W1 = 2, W2 = 3;
     alignas(64) uint32_t hdr[16] = {};
@@ -49,11 +45,9 @@ int main(int argc, char** argv) {
         if (us_between(k0, clk::now()) > 1e5) die("vadd_persist did not start (ctrl register " + std::to_string(st) + ")");
     clk::time_point k2 = clk::now();
 
-    std::string variant = variant_tag(o, "");
-    Csv csv(o, c, "start_overhead_v2");
+    Csv csv(c, "start_overhead_v2");
     std::cout << std::fixed << std::setprecision(2);
-    std::cout << "\n==== start-overhead VERSION 2: vadd_persist started once, waits for the host's data  [" << variant
-              << "] ====\n";
+    std::cout << "\n==== start-overhead VERSION 2: vadd_persist started once, waits for the host's data ====\n";
     std::cout << "one-time start: ap_start written in " << us_between(k0, k1) << " us, kernel running (ap_idle = 0 "
               << "read back) after " << us_between(k0, k2) << " us; first job right after\n";
     std::cout << "metrics, all from t0 = start of the call:  push = header + inputs pushed + sfence   result = "
@@ -64,7 +58,7 @@ int main(int argc, char** argv) {
     stop_on_signals();
     Checker check;
     uint32_t jobs = 0;
-    bool ok = run_inband_jobs(c, o, W1, W2, "vadd_persist", "v2", variant, csv, check, jobs,
+    bool ok = run_inband_jobs(c, W1, W2, "vadd_persist", "v2", csv, check, jobs,
                               [&](uint32_t lines) { push_header(lines, 0); },
                               [&] { return ", ctrl " + std::to_string(k.ctrl()); });
 

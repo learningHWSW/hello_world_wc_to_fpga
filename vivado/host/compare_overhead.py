@@ -49,7 +49,7 @@ def main():
     vars_ = [var1, var2] + ([var3] if v3 is not None else [])
     if any(common(v) != common(var1) for v in vars_):
         print("WARNING: the runs used different conditions (" +
-              " vs ".join("+".join(common(v)) or "none" for v in vars_) + "): pass the same OH_ARGS to all")
+              " vs ".join("+".join(common(v)) or "none" for v in vars_) + "): rerun them with the current programs")
     print()
     print("median / first in us (first = the first call of that size; median over the warm calls)")
     hdr = (f"{'buf size':>9} | {'v1 result':>9} {'v1 call':>9} {'v1 first':>9} | {'v2 result':>9} {'v2 first':>9} |"

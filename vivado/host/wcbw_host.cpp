@@ -152,15 +152,9 @@ struct Pusher {
     std::atomic<uint64_t> go{0}, done{0};
     std::atomic<bool> quit{false};
     std::thread th;
-    void start(Windows* w, int cpu) {
+    void start(Windows* w) {
         win = w;
-        th = std::thread([this, cpu] {
-            if (cpu >= 0) {
-                cpu_set_t set;
-                CPU_ZERO(&set);
-                CPU_SET(cpu, &set);
-                sched_setaffinity(0, sizeof(set), &set);
-            }
+        th = std::thread([this] {
             uint64_t seen = 0;
             while (!quit.load(std::memory_order_relaxed)) {
                 uint64_t g = go.load(std::memory_order_acquire);
@@ -207,53 +201,19 @@ static std::string size_label(size_t b) {
 }
 
 int main(int argc, char** argv) {
-    std::string bdf, bdf_b, outdir = ".";
-    size_t max_mb = 256, chunk = 4096;
-    int iters = 20, threads = 0, cpu = -1, cpu2 = -1;   // threads 0 = default (2 with two links, else 1)
-    bool allow_non_wc = false;
-    for (int a = 1; a < argc; a++) {
-        std::string s = argv[a];
-        auto nxt = [&]() -> std::string {
-            if (a + 1 >= argc) die("missing value for " + s);
-            return argv[++a];
-        };
-        if (s == "--bdf") bdf = nxt();
-        else if (s == "--bdf-b") bdf_b = nxt();
-        else if (s == "--threads") threads = std::stoi(nxt());
-        else if (s == "--cpu") cpu = std::stoi(nxt());
-        else if (s == "--cpu2") cpu2 = std::stoi(nxt());
-        else if (s == "-m" || s == "--max_mb") max_mb = std::stoul(nxt());
-        else if (s == "-n" || s == "--iter") iters = std::stoi(nxt());
-        else if (s == "--chunk") chunk = std::stoul(nxt());
-        else if (s == "-o" || s == "--out") outdir = nxt();
-        else if (s == "--allow-non-wc") allow_non_wc = true;
-        else die("unknown argument " + s + "  (usage: [--bdf B] [--bdf-b B] [-m MB] [-n N] [--chunk BYTES] [--threads 1|2] "
-                 "[--cpu C] [--cpu2 C] [-o DIR] [--allow-non-wc])");
-    }
-    if (max_mb > 256) die("max 256 MiB per buffer (in1, in2, out in one 1 GB hugepage)");
-    if (chunk % 64 || chunk == 0 || chunk > 16384) die("--chunk must be a multiple of 64, at most 16 KB (window buffering)");
-    size_t max_bytes = max_mb << 20;
+    if (argc > 1) die(std::string(argv[0]) + " takes no arguments (settings are fixed in the source)");
+    const std::string outdir = "results";
+    const size_t max_bytes = 256ull << 20, chunk = 4096;   // sizes 4 KiB x4 .. 256 MiB per buffer; in1 / in2 interleave
+    const int iters = 20;                                  // timed iterations per size
     if (mkdir(outdir.c_str(), 0755) != 0 && errno != EEXIST) die("cannot create output directory " + outdir);
-    links::Links L = links::open_links(bdf, bdf_b, allow_non_wc, std::cout);
+    links::Links L = links::open_links("", "", false, std::cout);
     bool is_wc = L.all_wc();
-    if (threads == 0) threads = L.dual ? 2 : 1;
-    if (threads != 1 && threads != 2) die("--threads must be 1 or 2");
-    if (threads == 2 && !L.dual)
-        die("--threads 2 needs the two-link layout: on one link both windows share a hub, and a thread running ahead "
-            "into a full window would block the other's writes behind it (deadlock)");
-    if (cpu >= 0) {
-        cpu_set_t set;
-        CPU_ZERO(&set);
-        CPU_SET(cpu, &set);
-        if (sched_setaffinity(0, sizeof(set), &set) != 0) die("cannot pin to CPU " + std::to_string(cpu));
-    }
+    const int threads = L.dual ? 2 : 1;   // two links: in1 on link A from this thread, in2 on link B from a second one
     Windows win;
     for (int p = 0; p < NWIN; p++) win.base[p] = L.window_base(p);
     Ctl ctl{L.bar2};
     ctl.win = &win;
-    std::cout << "push: " << threads << " CPU thread" << (threads == 2 ? "s (in1 -> link A, in2 -> link B)" : "")
-              << (cpu >= 0 ? ", main on CPU " + std::to_string(cpu) : "")
-              << (threads == 2 && cpu2 >= 0 ? ", second on CPU " + std::to_string(cpu2) : "") << "\n";
+    std::cout << "push: " << threads << " CPU thread" << (threads == 2 ? "s (in1 -> link A, in2 -> link B)" : "") << "\n";
 
     // ---- host memory: one 1 GB hugepage, physically contiguous (in1 / in2 sources and out)
     void* hp = mmap(nullptr, HUGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_HUGETLB | (30 << MAP_HUGE_SHIFT),
@@ -282,7 +242,7 @@ int main(int argc, char** argv) {
                  "====================\n";
     win.reset_all();
     Pusher pusher;
-    if (threads == 2) pusher.start(&win, cpu2);
+    if (threads == 2) pusher.start(&win);
 
     struct T3 {
         double rtt, wc, kr;

@@ -6,12 +6,8 @@ using namespace oh;
 static const uint32_t FREE_CMD_STAT = 0x54415453u;   // must match src_push/vadd_free.cpp
 
 int main(int argc, char** argv) {
-    Opts o;
-    o.sizes = parse_sizes("64,256,1K,4K,16K,64K,256K,1M");
-    parse_args(o, argc, argv, "[options]\n", [](const std::string&, auto&) { return false; });
-    forbid_zero_size(o, "version 3");
-
-    Card c = open_card(o);
+    no_args(argc, argv);
+    Card c = open_card(SIZES.back());
     const int W1 = 4, W2 = 5;
     alignas(64) uint32_t hdr[16] = {};
     auto push_header = [&](uint32_t lines, uint32_t cmd, uint64_t addr) {
@@ -46,11 +42,9 @@ int main(int argc, char** argv) {
             "job (ap_ctrl_none: no way to reset it from the host), or the bitstream has no vadd_free. "
             "Reload: make program-overhead;" + c.win.status({W1, W2}));
 
-    std::string variant = variant_tag(o, "");
-    Csv csv(o, c, "start_overhead_v3");
+    Csv csv(c, "start_overhead_v3");
     std::cout << std::fixed << std::setprecision(2);
-    std::cout << "\n==== start-overhead VERSION 3: vadd_free free-running (ap_ctrl_none), no control registers  ["
-              << variant << "] ====\n";
+    std::cout << "\n==== start-overhead VERSION 3: vadd_free free-running (ap_ctrl_none), no control registers ====\n";
     std::cout << "kernel running since reset, never started by the host; STAT round trip (header -> status line in "
                  "host memory) "
               << stat_us << " us, " << jobs0 << " jobs since reset; first job right after\n";
@@ -62,7 +56,7 @@ int main(int argc, char** argv) {
     stop_on_signals();
     Checker check;
     uint32_t jobs = 0;
-    bool ok = run_inband_jobs(c, o, W1, W2, "vadd_free", "v3", variant, csv, check, jobs,
+    bool ok = run_inband_jobs(c, W1, W2, "vadd_free", "v3", csv, check, jobs,
                               [&](uint32_t lines) { push_header(lines, 0, c.out_axi); },
                               [] { return std::string(); });
 

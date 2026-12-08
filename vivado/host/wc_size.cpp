@@ -81,24 +81,10 @@ static int find_jump(const std::vector<double>& ratio) {   // ratio[n], n = 1..m
 }
 
 int main(int argc, char** argv) {
-    int cpu = -1, max_n = 32, reps = 15;
-    size_t mb = 16;
-    std::string csv;
-    for (int a = 1; a < argc; a++) {
-        std::string s = argv[a];
-        auto nxt = [&]() -> std::string {
-            if (a + 1 >= argc) die("missing value for " + s);
-            return argv[++a];
-        };
-        if (s == "--cpu") cpu = std::stoi(nxt());
-        else if (s == "--max-n") max_n = std::stoi(nxt());
-        else if (s == "--reps") reps = std::stoi(nxt());
-        else if (s == "--mb") mb = std::stoul(nxt());
-        else if (s == "--csv") csv = nxt();
-        else die("unknown argument " + s + "  (usage: [--cpu C] [--max-n N] [--reps R] [--mb MB] [--csv FILE])");
-    }
-    if (max_n < 8 || max_n > 256 || reps < 3 || mb < 1 || mb > 1024) die("need 8 <= max-n <= 256, reps >= 3, 1 <= mb <= 1024");
-    if (cpu < 0) cpu = sched_getcpu();
+    if (argc > 1) die(std::string(argv[0]) + " takes no arguments (settings are fixed in the source)");
+    const int max_n = 32, reps = 15;   // test 2 up to 32 open lines; 15 repeats per point (median)
+    const size_t mb = 16;              // MB written per point
+    const int cpu = sched_getcpu();    // stay on the CPU it started on
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET(cpu, &set);
@@ -148,15 +134,6 @@ int main(int argc, char** argv) {
     for (int n = 1; n <= max_n; n++)
         std::printf("%3d  %7.2f %7.2f %6.2fx     %7.2f %7.2f %6.2fx\n", n, inter[0][n], ctrl[0][n], ratio[0][n],
                     inter[1][n], ctrl[1][n], ratio[1][n]);
-    if (!csv.empty()) {
-        FILE* f = std::fopen(csv.c_str(), "w");
-        if (!f) die("cannot write " + csv);
-        std::fprintf(f, "layout,n,interleaved_ns,control_ns,ratio\n");
-        for (int s = 0; s < 2; s++)
-            for (int n = 1; n <= max_n; n++)
-                std::fprintf(f, "%s,%d,%.3f,%.3f,%.3f\n", s ? "spread" : "neighbour", n, inter[s][n], ctrl[s][n], ratio[s][n]);
-        std::fclose(f);
-    }
     int j0 = find_jump(ratio[0]), j1 = find_jump(ratio[1]);
     std::printf("\nJump after N = %d (neighbour), %d (spread)   [0 = no clear jump]\n", j0, j1);
 

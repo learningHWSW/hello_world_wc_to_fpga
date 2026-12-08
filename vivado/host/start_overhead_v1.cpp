@@ -5,28 +5,11 @@
 using namespace oh;
 
 int main(int argc, char** argv) {
-    Opts o;
-    o.sizes = parse_sizes("64,256,1K,4K,16K,64K,256K,1M,0");
-    bool push_first = false, args_once = false;
-    parse_args(o, argc, argv,
-               "[--push-first] [--args-once] [options]\n"
-               "  --push-first       push the inputs before ap_start (sizes <= 32 KiB)\n"
-               "  --args-once        write out / size once per size, a call is ap_start only\n",
-               [&](const std::string& s, auto&) {
-                   if (s == "--push-first") push_first = true;
-                   else if (s == "--args-once") args_once = true;
-                   else return false;
-                   return true;
-               });
-    if (push_first) {   // the windows hold 512 lines on chip: more would stall the CPU on a kernel that never starts
-        std::vector<size_t> keep;
-        for (size_t b : o.sizes)
-            if (b <= 32 * 1024) keep.push_back(b);
-            else std::cout << "--push-first: skipping " << size_label(b) << " (> 32 KiB per buffer)\n";
-        o.sizes = keep;
-    }
+    no_args(argc, argv);
+    std::vector<size_t> sizes = SIZES;
+    sizes.push_back(0);   // zero-byte call: the bare args + ap_start .. ap_done handshake
 
-    Card c = open_card(o);
+    Card c = open_card(sizes[sizes.size() - 2]);
     Kernel k = c.kernel(K_PUSH);
     const int W1 = 0, W2 = 1;
     if (k.ctrl() & AP_DONE) k.cont();   // left over from an interrupted run
@@ -34,9 +17,8 @@ int main(int argc, char** argv) {
     c.win.reset(W1);
     c.win.reset(W2);
 
-    std::string variant = variant_tag(o, std::string(push_first ? "push-first" : "start-first") +
-                                             (args_once ? "+args-once" : ""));
-    Csv csv(o, c, "start_overhead_v1");
+    const std::string variant = "start-first";
+    Csv csv(c, "start_overhead_v1");
     std::cout << "\n==== start-overhead VERSION 1: host sets ap_start of vadd_push for every call  [" << variant
               << "] ====\n";
     std::cout << "metrics, all from t0 = start of the call:  start = args+ap_start written   push = inputs "
@@ -46,33 +28,19 @@ int main(int argc, char** argv) {
 
     Checker check;
     long calls = 0;
-    for (size_t bytes : o.sizes) {
+    for (size_t bytes : sizes) {
         const uint32_t words = (uint32_t)(bytes / 4);
         const volatile uint32_t* last = c.out + (words ? words - 1 : 0);
-        auto write_args = [&]() {
+        std::vector<Series> ss = {{"start"}, {"push"}, {"result"}, {"done"}, {"call"}};
+        for (int it = 0; it <= ITERS; ++it) {
+            prepare_call(c, bytes);
+            clk::time_point t0 = clk::now();
             k.w64(XVADD_PUSH_CONTROL_ADDR_OUT_R_DATA, c.out_axi);
             k.w32(XVADD_PUSH_CONTROL_ADDR_SIZE_DATA, words);
-        };
-        if (args_once) write_args();
-        auto start_kernel = [&]() {
-            if (!args_once) write_args();
             k.start();
-        };
-        std::vector<Series> ss = {{"start"}, {"push"}, {"result"}, {"done"}, {"call"}};
-        for (int it = 0; it <= o.iters; ++it) {
-            prepare_call(c, o, bytes);
-            clk::time_point t0 = clk::now(), ts, tp;
-            if (push_first) {
-                push_inputs(c, o, W1, W2, bytes);
-                tp = clk::now();
-                start_kernel();
-                ts = clk::now();
-            } else {
-                start_kernel();
-                ts = clk::now();
-                push_inputs(c, o, W1, W2, bytes);
-                tp = clk::now();
-            }
+            clk::time_point ts = clk::now();
+            push_inputs(c, W1, W2, bytes);
+            clk::time_point tp = clk::now();
             if (words && !wait_result(last, TIMEOUT_US))
                 die("no result from vadd_push after 5 s (size " + size_label(bytes) + ");" + c.win.status({W1, W2}));
             clk::time_point tr = clk::now();

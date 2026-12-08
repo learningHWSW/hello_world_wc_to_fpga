@@ -26,6 +26,7 @@ CPU --UC--> BAR2 (1 MB) --> vadd_push s_axi_control (+0x30000): start / ap_done;
 | `src_push/tb/*_rtl.sv`, `src_push/tb/rtl_tb_*.svh` | RTL testbenches of the three kernels |
 | `host/start_overhead_v1.cpp`, `host/start_overhead_v2.cpp`, `host/start_overhead_v3.cpp`, `host/overhead_common.h` | start-overhead test hosts (see below) |
 | `host/compare_overhead.py` | v1 / v2 / v3 table from the CSVs |
+| `host/wc_latency.cpp` | WC write -> FPGA latency (push window in discard mode, LINES_IN polled) |
 | `Makefile` | the whole flow (`make` prints help) |
 
 The **push windows** are ProtoXL's `pir_push_window`. Each owns a 2 MB slice of BAR0, receives the CPU's lines
@@ -56,7 +57,8 @@ make clean        # host binary, logs, .Xil scratch
 make cleanall     # clean + all of build/ (including the bitstream); results/ is kept
 ```
 Options: `KERNEL_MHZ=300` (kernel at 300 MHz, the Vitis kernel clock), `WIN_MHZ=175` (window clock, if timing
-fails), `RUN_ARGS="-m 64 -n 50 --chunk 8192"`, `OUT=<dir>`.
+fails). The host programs take no options: sizes, iterations, CPU and the output directory (`results/`) are fixed
+in the source.
 
 ## Measurement
 Sizes 4 KiB × 4 … 256 MiB per buffer. Each size gets 1 checked run, 3 warm-ups and 20 timed runs; 50 zero-byte
@@ -121,11 +123,25 @@ make program-overhead    # sudo: load wcbw_overhead.bit (same bring-up as make p
 make run-overhead        # sudo: run-v1 + run-v2 + run-v3 -> results/start_overhead_v{1,2,3}.csv, then compare
 make restore
 ```
-Options: `OH_ARGS` (all versions; keep them the same for a fair compare): `-n 2000`,
-`--sizes 64,4K,64K`, `--cpu C` (default: last CPU local to the card), `--gap-us U` (sleep before every call:
-calls that arrive cold), `--flush` (clflush in1 / in2 / out before every call). `V1_ARGS`: `--push-first`
-(data first, ap_start last, sizes up to 32 KiB, so `result − start` is the pure start latency), `--args-once`
-(`ap_start` only). `make csim` runs the C-simulation of all three kernels.
+Fixed settings (`overhead_common.h`): sizes 64 B .. 1 MiB per buffer (v1 also a zero-byte call), 1000 warm calls
+per size, pinned to the last CPU local to the card. `make csim` runs the C-simulation of all three kernels.
+
+## WC write -> FPGA latency: `host/wc_latency`
+Works with any of the bitstreams, and no new build is needed. It puts one push window in discard mode (`CTRL` bit 1),
+where lines are reordered and counted in `LINES_IN`, then dropped. Per call it times with `rdtsc`:
+- `read`: one MMIO read of `LINES_IN` alone (the PCIe read round trip)
+- `push`: the WC stores + `sfence` (CPU side only)
+- `seen`: from the first store until `LINES_IN` counts every pushed line (spin-reading it)
+- `one-way` = `seen` − `read`/2
+
+The host has no clock on the card, so `one-way` assumes that the read's way back takes half its round trip.
+The program also prints how many reads each call needed. If the first read after the push usually sees the lines,
+`seen` is close to write latency + read return; more reads add up to one read round trip of error.
+```
+make program                       # any bitstream (wcbw_vadd_push.bit or wcbw_overhead.bit)
+make wc-latency                    # -> results/wc_latency.csv (sizes 64 B .. 4 KiB, window 0 = link A)
+make restore
+```
 
 ## Two Gen4 links: `PCIE=gen4x8x4`
 One Gen3 x16 link reaches only about 5.25 GB/s for WC pushes (posted-write credits, see above). A Gen4 x8 link has the
@@ -146,7 +162,7 @@ same lane order, and its refclk is the one the Gen3 x16 build uses. Link B has n
 
 Each link has its own hub (`hub`, `hub_b`). Window p keeps offset p × 2 MB in the BAR0 of the link that carries it.
 A full window therefore holds back only its own link. `wcbw_host` then pushes from two CPU threads: in1 over
-link A, in2 over link B (`--threads 1` interleaves both from one thread; `--cpu` / `--cpu2` pin them). The
+link A, in2 over link B. The
 start-overhead tests push from one thread. All host programs detect the layout from the device IDs, and their CSVs
 get the suffix `_gen4x8x4`.
 ```

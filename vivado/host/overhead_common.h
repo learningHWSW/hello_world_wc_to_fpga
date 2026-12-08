@@ -18,7 +18,6 @@
 #include <iostream>
 #include <regex>
 #include <sched.h>
-#include <sstream>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -43,7 +42,6 @@ static const int NWIN = 8;                              // hub windows (0/1 = va
 static const uint64_t WIN_LINES = 16384, WIN_REG = 0x101000;   // window p's base: links::Links::window_base
 static const uint64_t R_CTRL = 0x00, R_SPILL_LOG = 0x10, R_LINES_IN = 0x40, R_LINES_OUT = 0x48, R_ERRORS = 0x60;
 static const uint32_t SENTINEL = 0xDEADBEEFu;           // never a result: in1 + in2 = 4 i + 7 for i < 2^26
-static const size_t MAX_BYTES = 256ull << 20;           // per buffer (in1, in2, out, ref in one 1 GB hugepage)
 static const uint32_t AP_START = 0x1, AP_DONE = 0x2, AP_IDLE = 0x4, AP_CONTINUE = 0x10;
 static const double TIMEOUT_US = 5e6;                   // no result / ap_done after 5 s: give up
 
@@ -54,7 +52,7 @@ static const double TIMEOUT_US = 5e6;                   // no result / ap_done a
 static double us_between(clk::time_point a, clk::time_point b) {
     return std::chrono::duration<double, std::micro>(b - a).count();
 }
-static void sleep_us(double us) {
+inline void sleep_us(double us) {
     if (us <= 0) return;
     timespec ts{(time_t)(us / 1e6), (long)(std::fmod(us, 1e6) * 1e3)};
     nanosleep(&ts, nullptr);
@@ -191,85 +189,14 @@ static inline bool wait_result(const volatile uint32_t* p, double timeout_us) {
     return true;
 }
 
-__attribute__((target("clflushopt"))) static void flush_range(const void* p, size_t n) {   // evict from all cache levels (cold-cache option)
-    const uint8_t* c = static_cast<const uint8_t*>(p);
-    for (size_t o = 0; o < n; o += 64) _mm_clflushopt(const_cast<uint8_t*>(c + o));
-}
-
-// ------------------------------------------------------------------ options shared by all versions
-struct Opts {
-    std::string bdf, bdf_b, outdir = "results";
-    std::vector<size_t> sizes;     // bytes per buffer, multiples of 64
-    int iters = 1000;              // warm calls per size (after the first one)
-    size_t chunk = 4096;           // in1 / in2 interleave
-    int cpu = -1;                  // -1: last CPU local to the card
-    double gap_us = 0;             // idle time before every call (sleep): emulates calls that arrive "cold"
-    bool flush = false;            // evict in1 / in2 / out from the caches before every call
-    bool allow_non_wc = false;
-};
-static std::vector<size_t> parse_sizes(const std::string& s) {
-    std::vector<size_t> v;
-    std::stringstream ss(s);
-    std::string tok;
-    while (std::getline(ss, tok, ',')) {
-        if (tok.empty()) continue;
-        size_t mul = 1;
-        char suf = (char)std::toupper((unsigned char)tok.back());
-        if (suf == 'K' || suf == 'M') {
-            mul = suf == 'K' ? 1024 : 1024 * 1024;
-            tok.pop_back();
-        }
-        v.push_back(std::stoul(tok) * mul);
-    }
-    return v;
-}
-static const char* COMMON_USAGE =
-    "  --bdf B            device / link A (default: found by ID, 9f30 or 9f48)\n"
-    "  --bdf-b B          link B of the Gen4 x8 + x4 layout (default: found by ID, 9f44)\n"
-    "  --sizes LIST       bytes per buffer, e.g. 64,4K,1M (multiples of 64)\n"
-    "  -n N               warm calls per size after the first call (default 1000)\n"
-    "  --chunk BYTES      in1 / in2 interleave (default 4096)\n"
-    "  --cpu C            pin to CPU C (default: last CPU local to the card)\n"
-    "  --gap-us U         sleep U us before every call (idle CPU / link: every call arrives cold)\n"
-    "  --flush            clflush in1 / in2 / out before every call (cold caches)\n"
-    "  -o DIR             CSV directory (default results)\n"
-    "  --allow-non-wc     run even if BAR0 is not mapped write-combining (CSV gets _NOT_WC)\n";
-// Parse the common options into o; extra(s, next) handles the version's own ones (false = unknown).
-template <class Extra>
-static void parse_args(Opts& o, int argc, char** argv, const std::string& usage, Extra extra) {
-    for (int a = 1; a < argc; a++) {
-        std::string s = argv[a];
-        auto next = [&]() -> std::string {
-            if (a + 1 >= argc) die("missing value for " + s);
-            return argv[++a];
-        };
-        if (s == "--bdf") o.bdf = next();
-        else if (s == "--bdf-b") o.bdf_b = next();
-        else if (s == "--sizes") o.sizes = parse_sizes(next());
-        else if (s == "-n" || s == "--iter") o.iters = std::stoi(next());
-        else if (s == "--chunk") o.chunk = std::stoul(next());
-        else if (s == "--cpu") o.cpu = std::stoi(next());
-        else if (s == "--gap-us") o.gap_us = std::stod(next());
-        else if (s == "--flush") o.flush = true;
-        else if (s == "-o" || s == "--out") o.outdir = next();
-        else if (s == "--allow-non-wc") o.allow_non_wc = true;
-        else if (s == "-h" || s == "--help") {
-            std::cout << "usage: sudo " << argv[0] << " " << usage << COMMON_USAGE;
-            std::exit(0);
-        } else if (!extra(s, next)) die("unknown argument " + s + " (--help)");
-    }
-    if (o.iters < 1) die("-n must be >= 1");
-    if (o.chunk % 64 || o.chunk == 0 || o.chunk > 16384) die("--chunk must be a multiple of 64, at most 16 KB");
-    for (size_t b : o.sizes) {
-        if (b % 64) die("sizes must be multiples of 64 bytes (one 512-bit line)");
-        if (b > MAX_BYTES) die("max 256 MiB per buffer");
-    }
-    if (mkdir(o.outdir.c_str(), 0755) != 0 && errno != EEXIST) die("cannot create output directory " + o.outdir);
-}
-// versions 2 / 3: a job announces its lines in a header; an empty job would leave nothing to observe
-inline void forbid_zero_size(const Opts& o, const char* version) {
-    for (size_t b : o.sizes)
-        if (b == 0) die(std::string(version) + " has no zero-byte call (an empty job leaves nothing to observe)");
+// ------------------------------------------------------------------ fixed settings (no command-line options)
+static const size_t KiB = 1024, MiB = 1024 * 1024;
+inline const std::vector<size_t> SIZES = {64, 256, 1 * KiB, 4 * KiB, 16 * KiB, 64 * KiB, 256 * KiB, 1 * MiB};
+static const int ITERS = 1000;               // warm calls per size, after the first call
+static const size_t CHUNK = 4096;            // in1 / in2 interleave
+static const std::string OUTDIR = "results";
+inline void no_args(int argc, char** argv) {
+    if (argc > 1) die(std::string(argv[0]) + " takes no arguments (settings are fixed in the source)");
 }
 
 // ------------------------------------------------------------------ the card + host memory
@@ -287,14 +214,11 @@ struct Card {
     Kernel kernel(uint64_t off) { return Kernel{bar2 + off}; }
 };
 
-static int pick_cpu(const std::string& bdf, int want) {
-    int cpu = want;
-    if (cpu < 0) {   // last CPU of the card's local_cpulist (e.g. "0-15,32-47" -> 47)
-        std::string l = links::rd_file("/sys/bus/pci/devices/" + bdf + "/local_cpulist");
-        size_t k = l.find_last_of(",-");
-        std::string last = k == std::string::npos ? l : l.substr(k + 1);
-        cpu = last.empty() ? sched_getcpu() : std::stoi(last);
-    }
+static int pick_cpu(const std::string& bdf) {   // last CPU of the card's local_cpulist (e.g. "0-15,32-47" -> 47)
+    std::string l = links::rd_file("/sys/bus/pci/devices/" + bdf + "/local_cpulist");
+    size_t k = l.find_last_of(",-");
+    std::string last = k == std::string::npos ? l : l.substr(k + 1);
+    int cpu = last.empty() ? sched_getcpu() : std::stoi(last);
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET(cpu, &set);
@@ -302,10 +226,10 @@ static int pick_cpu(const std::string& bdf, int want) {
     return cpu;
 }
 
-static Card open_card(const Opts& o) {
+static Card open_card(size_t max_bytes) {   // max_bytes: largest buffer to fill with test data
     Card c;
-    c.L = links::open_links(o.bdf, o.bdf_b, o.allow_non_wc, std::cout);
-    c.cpu = pick_cpu(c.L.a.bdf, o.cpu);
+    c.L = links::open_links("", "", false, std::cout);
+    c.cpu = pick_cpu(c.L.a.bdf);
     std::cout << "numa " << links::rd_file("/sys/bus/pci/devices/" + c.L.a.bdf + "/numa_node") << "  host CPU " << c.cpu
               << "\n";
     for (int p = 0; p < NWIN; p++) c.win.base[p] = c.L.window_base(p);
@@ -327,9 +251,7 @@ static Card open_card(const Opts& o) {
     c.out = reinterpret_cast<uint32_t*>(c.H + (512u << 20));
     c.ref = reinterpret_cast<uint32_t*>(c.H + (768u << 20));
     c.out_axi = HOSTB + c.hphys + (512u << 20);
-    size_t maxb = 0;
-    for (size_t b : o.sizes) maxb = std::max(maxb, b);
-    for (size_t i = 0; i < maxb / 4; ++i) {
+    for (size_t i = 0; i < max_bytes / 4; ++i) {
         c.src1[i] = (uint32_t)i;
         c.src2[i] = (uint32_t)(3 * i + 7);
         c.ref[i] = c.src1[i] + c.src2[i];
@@ -338,21 +260,15 @@ static Card open_card(const Opts& o) {
     return c;
 }
 
-// untimed preparation before every call: out = sentinel, optional cache flush / idle gap, then all stores done
-static void prepare_call(Card& c, const Opts& o, size_t bytes) {
+// untimed preparation before every call: out = sentinel, then all stores done
+static void prepare_call(Card& c, size_t bytes) {
     std::fill(c.out, c.out + std::max<size_t>(bytes / 4, 1), SENTINEL);
-    if (o.flush) {
-        flush_range(c.src1, bytes);
-        flush_range(c.src2, bytes);
-        flush_range(c.out, std::max<size_t>(bytes, 64));
-    }
     _mm_mfence();
-    sleep_us(o.gap_us);
 }
-// timed: push in1 / in2 into windows w1 / w2, interleaved in o.chunk pieces (the kernel consumes them in lockstep)
-static inline void push_inputs(Card& c, const Opts& o, int w1, int w2, size_t bytes) {
-    for (size_t off = 0; off < bytes; off += o.chunk) {
-        size_t n = std::min(o.chunk, bytes - off);
+// timed: push in1 / in2 into windows w1 / w2, interleaved in CHUNK pieces (the kernel consumes them in lockstep)
+static inline void push_inputs(Card& c, int w1, int w2, size_t bytes) {
+    for (size_t off = 0; off < bytes; off += CHUNK) {
+        size_t n = std::min(CHUNK, bytes - off);
         c.win.push(w1, reinterpret_cast<const uint8_t*>(c.src1) + off, n);
         c.win.push(w2, reinterpret_cast<const uint8_t*>(c.src2) + off, n);
     }
@@ -448,25 +364,21 @@ static void report(std::ostream& csv, const std::string& version, const std::str
     }
 }
 static const char* CSV_HEADER = "version,variant,bytes_per_buffer,metric,n_warm,first_us,min_us,median_us,mean_us,p99_us,max_us\n";
-static std::string variant_tag(const Opts& o, const std::string& extra) {
-    std::string v = extra;
-    if (o.flush) v += (v.empty() ? "" : "+") + std::string("flush");
-    if (o.gap_us > 0) v += (v.empty() ? "" : "+") + std::string("gap") + std::to_string((long)o.gap_us) + "us";
-    return v.empty() ? "default" : v;
-}
 
 // ------------------------------------------------------------------ CSV file + end of a run
 struct Csv {
     std::string path;
     std::ofstream f;
-    Csv(const Opts& o, const Card& c, const std::string& name)   // e.g. results/start_overhead_v1_gen4x8x4.csv
-        : path(o.outdir + "/" + name + c.L.suffix() + (c.is_wc ? "" : "_NOT_WC") + ".csv"), f(path) {
+    Csv(const Card& c, const std::string& name)   // e.g. results/start_overhead_v1_gen4x8x4.csv
+        : path(OUTDIR + "/" + name + c.L.suffix() + (c.is_wc ? "" : "_NOT_WC") + ".csv") {
+        if (mkdir(OUTDIR.c_str(), 0755) != 0 && errno != EEXIST) die("cannot create output directory " + OUTDIR);
+        f.open(path);
         if (!f) die("cannot write " + path);
         f << CSV_HEADER;
     }
 };
 // final checks shared by all versions: windows (no errors, every pushed line consumed), results, CSV written
-static int finish(Card& c, std::initializer_list<int> wins, Checker& check, long calls, Csv& csv, bool ok) {
+inline int finish(Card& c, std::initializer_list<int> wins, Checker& check, long calls, Csv& csv, bool ok) {
     std::cout << "window state:" << c.win.status(wins) << "\n";
     if (!c.win.check(wins)) ok = false;
     if (!check.summary(calls)) ok = false;
@@ -478,17 +390,16 @@ static int finish(Card& c, std::initializer_list<int> wins, Checker& check, long
 
 // Versions 2 / 3: each call = header line + in1 / in2 [push], output seen [result]; false if interrupted.
 template <class PushHeader, class Diag>
-static bool run_inband_jobs(Card& c, const Opts& o, int w1, int w2, const char* kernel, const char* version,
-                            const std::string& variant, Csv& csv, Checker& check, uint32_t& jobs,
-                            PushHeader push_header, Diag diag) {
-    for (size_t bytes : o.sizes) {
+static bool run_inband_jobs(Card& c, int w1, int w2, const char* kernel, const char* version, Csv& csv,
+                            Checker& check, uint32_t& jobs, PushHeader push_header, Diag diag) {
+    for (size_t bytes : SIZES) {
         const volatile uint32_t* last = c.out + bytes / 4 - 1;
         std::vector<Series> ss = {{"push"}, {"result"}};
-        for (int it = 0; it <= o.iters && !g_stop; ++it) {
-            prepare_call(c, o, bytes);
+        for (int it = 0; it <= ITERS && !g_stop; ++it) {
+            prepare_call(c, bytes);
             clk::time_point t0 = clk::now();
             push_header((uint32_t)(bytes / 64));
-            push_inputs(c, o, w1, w2, bytes);
+            push_inputs(c, w1, w2, bytes);
             clk::time_point tp = clk::now();
             if (!wait_result(last, TIMEOUT_US))
                 die(std::string("no result from ") + kernel + " after 5 s (size " + size_label(bytes) + ", job " +
@@ -502,7 +413,7 @@ static bool run_inband_jobs(Card& c, const Opts& o, int w1, int w2, const char* 
             std::cout << "interrupted (partial size not reported)\n";
             return false;
         }
-        report(csv.f, version, variant, bytes, ss);
+        report(csv.f, version, "default", bytes, ss);
     }
     return true;
 }

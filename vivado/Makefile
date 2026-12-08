@@ -5,7 +5,8 @@
 JOBS    ?= 4
 WIN_MHZ ?= 200
 KERNEL_MHZ ?=
-OUT     ?= results
+# fixed: the host programs always write their CSVs to results/
+OUT      = results
 # PCIE=gen3x16 (default): one Gen3 x16 link.  PCIE=gen4x8x4: slot bifurcated x8/x4/x4 in the BIOS, two Gen4 links
 # (x8: in1 windows + control + results, x4: in2 windows); bitstreams / build dirs get the suffix _gen4x8x4.
 PCIE    ?= gen3x16
@@ -48,6 +49,7 @@ Build (no root):
   make bitstream        synthesis + implementation -> $(BITFILE)      (hours)
   make host             host program -> host/wcbw_host
   make wc-size          measure the CPU's write-combining buffers (no card, no root)
+  make host-wc-latency  WC write -> FPGA latency program -> host/wc_latency
   make status           bitstream present? timing (WNS / WHS) of the last build
   make csim             HLS C-simulation of vadd_push, vadd_persist and vadd_free              (~1 min)
   make rtlsim-free      xsim RTL simulation of the exported vadd_free (HLS cosim does not support ap_ctrl_none
@@ -62,11 +64,12 @@ Run on the card (asks for sudo; takes the card away from XRT until `make restore
   make program          load $(BITFILE) over JTAG + prepare the device   (hw/bringup.sh)
                         BAR0 not placed -> sudo reboot, then: make program BRINGUP_ARGS=--no-program
   make run              measure vadd_push -> $(CSV)
+  make wc-latency       sudo: WC write -> FPGA latency (push window in discard mode) -> $(OUT)/wc_latency$(RUN_PSFX).csv
   make restore          give the card back to XRT   (hw/restore.sh)
 
 Variables (current):  PCIE=$(PCIE)  JOBS=$(JOBS)  WIN_MHZ=$(WIN_MHZ)  KERNEL_MHZ=$(or $(KERNEL_MHZ),<window clock>)
-                      OUT=$(OUT)  RUN_ARGS=$(RUN_ARGS)  BRINGUP_ARGS=$(BRINGUP_ARGS)
-  RUN_ARGS examples:  "-m 64" (max 64 MiB per buffer)  "-n 50" (50 timed iterations)  "--chunk 8192"
+                      BRINGUP_ARGS=$(BRINGUP_ARGS)
+  The host programs take no options: sizes, iterations, CPU and output directory are fixed in the source.
 
 Typical session:
   make all && make program && make run && make restore
@@ -94,14 +97,12 @@ Kernel-start overhead test (bitstream $(OH_BIT).bit = vadd_push on windows 0/1 +
   make run-v3             sudo: version 3 -> $(OUT)/start_overhead_v3$(RUN_PSFX).csv
   make compare            v1 vs v2 (vs v3, if its CSV exists) from the CSVs (host/compare_overhead.py)
   make run-overhead       run-v1 + run-v2 + run-v3 + compare
-  Variables: OH_ARGS (all versions) e.g. "-n 2000 --sizes 64,4K,64K --gap-us 1000 --flush --cpu 5"
-             V1_ARGS (version 1 only) "--push-first" (start bit after the data) "--args-once" (ap_start only)
   Session: make all-overhead && make program-overhead && make run-overhead && make restore
 endef
 export HELP_TEXT
 
 .DEFAULT_GOAL := help
-.PHONY: help all ip bd bitstream host wc-size clean-host clean cleanall status program run restore csim \
+.PHONY: help all ip bd bitstream host wc-size host-wc-latency wc-latency clean-host clean cleanall status program run restore csim \
         rtlsim-free rtlsim-persist rtlsim-push all-overhead ip-overhead bd-overhead bitstream-overhead host-overhead status-overhead program-overhead \
         run-v1 run-v2 run-v3 compare run-overhead
 
@@ -129,8 +130,12 @@ host/wcbw_host: host/wcbw_host.cpp host/pcie_links.h $(IP_STAMP)
 	g++ -std=c++17 -O2 -Wall -o $@ $< -pthread -Ibuild/hls_vadd_push/sol/impl/misc/drivers/vadd_push_v1_0/src
 
 wc-size: host/wc_size
-	host/wc_size $(RUN_ARGS)
+	host/wc_size
 host/wc_size: host/wc_size.cpp
+	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $<
+
+host-wc-latency: host/wc_latency
+host/wc_latency: host/wc_latency.cpp host/overhead_common.h host/pcie_links.h
 	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $<
 
 # ------------------------------------------------------------------ kernel-start overhead test (build)
@@ -190,7 +195,7 @@ host/start_overhead_v3: host/start_overhead_v3.cpp host/overhead_common.h host/p
 	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $<
 
 clean-host:
-	rm -f host/wcbw_host host/wc_size $(OH_HOSTS)
+	rm -f host/wcbw_host host/wc_size host/wc_latency $(OH_HOSTS)
 
 clean: clean-host
 	rm -rf .Xil
@@ -218,7 +223,10 @@ $(BITFILE):
 	@echo "ERROR: $(BITFILE) not found -- run: make bitstream"; exit 1
 
 run: host/wcbw_host
-	sudo host/wcbw_host -o $(OUT) $(RUN_ARGS)
+	sudo host/wcbw_host
+
+wc-latency: host/wc_latency
+	sudo host/wc_latency
 
 restore:
 	sudo env PATH="$$PATH" hw/restore.sh
@@ -231,11 +239,11 @@ $(OH_BITFILE):
 	@echo "ERROR: $(OH_BITFILE) not found -- run: make bitstream-overhead"; exit 1
 
 run-v1: host/start_overhead_v1
-	sudo host/start_overhead_v1 -o $(OUT) $(OH_ARGS) $(V1_ARGS)
+	sudo host/start_overhead_v1
 run-v2: host/start_overhead_v2
-	sudo host/start_overhead_v2 -o $(OUT) $(OH_ARGS)
+	sudo host/start_overhead_v2
 run-v3: host/start_overhead_v3
-	sudo host/start_overhead_v3 -o $(OUT) $(OH_ARGS)
+	sudo host/start_overhead_v3
 compare:
 	python3 host/compare_overhead.py $(OH_CSVS)
 run-overhead: run-v1 run-v2 run-v3
