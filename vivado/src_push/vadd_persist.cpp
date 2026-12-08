@@ -1,23 +1,4 @@
-/*
- * vadd_persist: persistent version of vadd_push for the kernel-start overhead test (version 2).
- *
- * The host sets ap_start ONCE. The kernel then stays in a loop and waits on its input streams (the push windows
- * fed by the CPU's write-combining stores into BAR0). Each job is announced in-band by a header line on in1, so
- * no control register is touched per job: no args, no ap_start, no ap_done, no ap_continue.
- *
- *   CPU --WC 64 B lines--> BAR0 --> hub --> push window 2 --AXIS--> vadd_persist.in1  (header, then data)
- *                                       --> push window 3 --AXIS--> vadd_persist.in2  (data)
- *   vadd_persist.out --m_axi--> XDMA S_AXI_B --> host memory   (host polls the result itself)
- *
- * Header line (first 64 B line of every job on in1, little endian):
- *   bits  31:0   lines : number of 512-bit data lines that follow on in1 AND on in2 (0 = empty job)
- *   bits  63:32  cmd   : 0 = add job, PERSIST_CMD_STOP = leave the loop (ap_done is raised)
- * Job: out[i] = in1[i] + in2[i] (16 x uint32 per line), i = 0 .. lines-1, written to `out` from line 0.
- * jobs_done (s_axilite, read-only) = number of jobs run; the register is latched at ap_done, so the host reads it
- * after STOP and checks that every job ran in this one execution.
- *
- * Compute is the same as vadd_push (same unpack / add, one line per cycle).
- */
+// vadd_persist (v2): started once; per job a header line on in1 (31:0 lines, 63:32 cmd: 0 add / STOP), then in1 / in2.
 #include <stdint.h>
 #include <ap_int.h>
 #include <hls_stream.h>

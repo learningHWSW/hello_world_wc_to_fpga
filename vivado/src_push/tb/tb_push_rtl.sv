@@ -1,18 +1,4 @@
-// RTL simulation of vadd_push (the exported ap_ctrl_chain dataflow RTL, build/hls_vadd_push/sol/impl/verilog), in
-// xsim, with the same stream sources / AXI write slave (rtl_tb_common.svh) and AXI-Lite master (rtl_tb_axil.svh) as
-// tb_persist_rtl.sv. Every call is driven as start_overhead_v1 does it (start-first):
-//   out_r (0x10/0x14) + size (0x1c, 32-bit words) + ap_start, then the data on in1 / in2, poll ap_done, ap_continue
-// Phases:
-//   1. the C-sim job sequence as separate calls: 4096 / 64 / 0 / 4 / 1 lines, each to its own out address (+ a guard
-//      line that must stay unwritten)
-//   2. reset (ap_rst_n) while idle, then one call: the kernel works again
-//   3. timing: no random stalls, N calls of L lines one after the other, each with the full handshake:
-//        per call  = cycles for one whole call in this testbench (register accesses take a few cycles here, ~1 us
-//                    each over PCIe on the card, so this is a lower bound)
-//        start..done = cycles from the kernel's internal ap_start to its ap_done (data queued at ap_start): compare
-//                    with the cycles/job of tb_persist_rtl.sv / tb_free_rtl.sv phase 3
-// Prints "RTLSIM PASS" or "RTLSIM FAIL n".
-//   make rtlsim-push
+// xsim RTL test of vadd_push: calls as start_overhead_v1 makes them, reset, cycles per call and start..done (make rtlsim-push).
 `timescale 1ns / 1ps
 module tb_push_rtl;
     localparam logic [63:0] BASE = 64'h0000_1000_0000_0000 + 64'h1f_6000_0000;   // HOSTB + a host physical address

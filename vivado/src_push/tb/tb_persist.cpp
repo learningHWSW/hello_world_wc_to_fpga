@@ -1,5 +1,4 @@
-// C-sim of vadd_persist: several jobs (incl. an empty one) in one kernel call, then STOP. Each job's result is
-// compared with a software reference; the streams must be drained and jobs_done must count every job.
+// C-sim of vadd_persist: several jobs (one empty) in one call, then STOP; results, drained streams, jobs_done checked.
 #include <cstdio>
 #include <cstdint>
 #include <vector>
@@ -18,8 +17,7 @@ int main() {
     const int njobs = sizeof(jobs) / sizeof(jobs[0]);
     int maxl = 0;
     for (int l : jobs) maxl = l > maxl ? l : maxl;
-    // The kernel only returns at STOP and every job writes out from line 0, so the check is the final memory
-    // image: all jobs applied in order (distinct data per job, so a skipped or repeated job shows up).
+    // returns only at STOP and every job writes from line 0: check the final image (all jobs applied in order)
     hls::stream<line_t> s1, s2;
     std::vector<std::vector<uint32_t>> A(njobs), B(njobs);
     for (int j = 0; j < njobs; j++) {

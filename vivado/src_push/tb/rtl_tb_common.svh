@@ -1,9 +1,4 @@
-// Shared part of the xsim RTL testbenches tb_free_rtl.sv / tb_persist_rtl.sv (`include'd inside the module):
-// clock / reset, two AXI4-Stream sources (q1 -> in1, q2 -> in2, random TVALID gaps while `stalls`), an AXI4 write
-// slave with a sparse memory (random AWREADY / WREADY / BVALID delays, AXI rule checks: 64 B beats, INCR, no 4 KB
-// crossing, full strobes, WLAST, no reads) and helpers. The including module connects the DUT to:
-//   d1 v1 r1 / d2 v2 r2 (streams), awvalid awready awaddr awlen awsize awburst wvalid wready wdata wstrb wlast
-//   bvalid bready arvalid araddr (m_axi), clk rst_n.
+// Shared xsim testbench part: clock / reset, two AXIS sources (q1, q2), AXI4 write slave with sparse memory + rule checks.
     logic clk = 0, rst_n = 0;
     always #1.667 clk = ~clk;   // 300 MHz
     int errs = 0;

@@ -1,15 +1,4 @@
-// RTL simulation of vadd_free (the exported ap_ctrl_none RTL, build/hls_vadd_free/sol/impl/verilog), in xsim.
-// Vitis HLS cosim refuses ap_ctrl_none designs with an m_axi port [COSIM 212-345], so this drives the RTL itself:
-//   - two AXI4-Stream sources (in1: headers + data, in2: data) with random TVALID gaps
-//   - an AXI4 write slave with random AWREADY / WREADY / BVALID delays, storing every beat in a sparse memory and
-//     checking AXI rules (64 B beats, INCR, no 4 KB crossing, full strobes, WLAST on the last beat, no reads)
-// Phases:
-//   1. the C-sim sequence (tb_free.cpp): STAT, jobs of 4096 / 64 / 0 / 4 / 1 lines queued back to back (the
-//      kernel must restart by itself after every job: no ap_start exists), STAT; addresses above 4 GB as on the card
-//   2. reset (ap_rst_n) while idle: the job counter must restart at 0, and the kernel must run again by itself
-//   3. throughput: no random stalls, N back-to-back jobs of L lines -> cycles per job (the per-job overhead)
-// Prints "RTLSIM PASS" or "RTLSIM FAIL n".
-//   make rtlsim-free
+// xsim RTL test of vadd_free: C-sim sequence, reset while idle, throughput in cycles per job (make rtlsim-free).
 `timescale 1ns / 1ps
 module tb_free_rtl;
     localparam logic [31:0] STAT = 32'h54415453;

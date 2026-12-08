@@ -1,27 +1,4 @@
-/*
- * vadd_free: free-running version of vadd_persist for the kernel-start overhead test (version 3).
- *
- * ap_ctrl_none: the kernel has NO control interface at all: no s_axi_control, no ap_start / ap_done / ap_idle /
- * ap_continue, no argument registers. It runs from reset: the generated RTL ties its internal start high, so the
- * function body below (ONE job) is executed again as soon as it returns, forever. The host never touches BAR2 for
- * it; everything, including the output address, arrives in-band on the input streams.
- *
- *   CPU --WC 64 B lines--> BAR0 --> hub --> push window 4 --AXIS--> vadd_free.in1  (header, then data)
- *                                       --> push window 5 --AXIS--> vadd_free.in2  (data)
- *   vadd_free.out --m_axi (offset=off)--> XDMA S_AXI_B --> host memory   (host polls the result itself)
- *
- * Header line (first 64 B line of every job on in1, little endian):
- *   bits  31:0   lines : number of 512-bit data lines that follow on in1 AND on in2 (0 = empty job)
- *   bits  63:32  cmd   : 0 = add job, FREE_CMD_STAT = write the status line (no data follows)
- *   bits 127:64  addr  : AXI byte address of out (64 B aligned) = S_AXI_B window base + host physical address
- * Add job:  out[i] = in1[i] + in2[i] (16 x uint32 per line), i = 0 .. lines-1, written from addr.
- * STAT:     one 64 B line written to addr: word 0 = FREE_CMD_STAT, word 1 = jobs (add jobs run since reset,
- *           mod 2^32), the other words 0. This replaces vadd_persist's jobs_done register (and its ap_done).
- *
- * out has offset=off: the m_axi master's base address is 0, so the in-band addr is the bus address itself.
- * Compute is the same as vadd_push / vadd_persist (same unpack / add, one line per cycle).
- * There is no STOP: the kernel only stops with the reset of the window clock domain (PCIe link reset or reload).
- */
+// vadd_free (v3, ap_ctrl_none): header on in1 (31:0 lines, 63:32 cmd: 0 add / STAT, 127:64 out address), then data.
 #include <stdint.h>
 #include <ap_int.h>
 #include <hls_stream.h>

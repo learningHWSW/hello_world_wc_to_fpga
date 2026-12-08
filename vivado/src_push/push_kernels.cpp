@@ -1,13 +1,4 @@
-/*
- * vadd_push: vector add whose inputs arrive as AXI-Streams from pir_push_window, i.e. straight from the CPU's
- * write-combining stores into the BAR. No device memory is involved on the input side.
- *
- *   CPU --WC 64 B lines--> BAR0 --XDMA M_AXI_B--> hub --> push window (reorder by address) --AXIS--> vadd_push
- *
- * Same compute and output side as the Vitis hello_world vadd kernel: 512-bit beats (16 x uint32), dataflow, out written to
- * host memory over the slave bridge (m_axi). size is in 32-bit words, a multiple of 16; the kernel consumes
- * exactly size/16 beats from each stream.
- */
+// vadd_push (v1 / wcbw_host): out = in1 + in2; in1 / in2 are AXI-Streams from the push windows, size in words (x16).
 #include <stdint.h>
 #include <ap_int.h>
 #include <hls_stream.h>

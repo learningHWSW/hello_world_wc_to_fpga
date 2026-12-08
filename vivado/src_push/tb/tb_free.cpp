@@ -1,7 +1,4 @@
-// C-sim of vadd_free (ap_ctrl_none): the hardware re-runs the function body forever, one job per pass, so the
-// testbench calls it once per header. Jobs (incl. an empty one) go to different addresses (offsets into one
-// buffer: in C-sim `out` plays the role of bus address 0). STAT before and after must report the job count, every
-// job's result must equal a software reference, and the streams must be drained.
+// C-sim of vadd_free: one call per header; STAT before / after must count the jobs, results must match the reference.
 #include <cstdio>
 #include <cstdint>
 #include <vector>

@@ -1,15 +1,4 @@
-// RTL simulation of vadd_persist (the exported ap_ctrl_chain RTL, build/hls_vadd_persist/sol/impl/verilog), in xsim,
-// with the same stream sources and AXI write slave as tb_free_rtl.sv (rtl_tb_common.svh), plus an AXI4-Lite master
-// (rtl_tb_axil.svh) for s_axi_control (out_r 0x10/0x14, jobs_done 0x1c, ap_ctrl 0x00), driven as start_overhead_v2 does.
-// Phases:
-//   1. the C-sim sequence (tb_persist.cpp): out_r + ap_start once; jobs of 4096 / 64 / 0 / 4 / 1 lines queued back to
-//      back (all written from out line 0, so the final image is all jobs applied in order); STOP header ->
-//      ap_done; jobs_done = 5; ap_continue -> idle
-//   2. a second execution (ap_start again, new out address): 1 job, STOP, jobs_done = 1
-//   3. throughput: no random stalls, N back-to-back jobs of L lines in one execution -> cycles per job
-//      (the same measurement as tb_free_rtl.sv phase 3, so the two kernels compare directly)
-// Prints "RTLSIM PASS" or "RTLSIM FAIL n".
-//   make rtlsim-persist
+// xsim RTL test of vadd_persist: C-sim sequence, second execution, throughput in cycles per job (make rtlsim-persist).
 `timescale 1ns / 1ps
 module tb_persist_rtl;
     localparam logic [31:0] STOP = 32'h53544f50;

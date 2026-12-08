@@ -1,6 +1,4 @@
-// AXI4-Lite master for an HLS s_axi_control port (`include'd after rtl_tb_common.svh in tb_persist_rtl.sv /
-// tb_push_rtl.sv). Connect c_* to s_axi_control_*; BREADY / RREADY / WSTRB are tied in the instance (1 / 1 / F).
-// Each access takes a few kernel cycles here (over PCIe on the card: ~1 us).
+// AXI4-Lite master for an HLS s_axi_control port; `include after rtl_tb_common.svh, connect c_* to s_axi_control_*.
     // ------------------------------------------------------------------ AXI4-Lite master (s_axi_control)
     logic [5:0] c_awaddr = 0, c_araddr = 0;
     logic c_awvalid = 0, c_wvalid = 0, c_arvalid = 0;
