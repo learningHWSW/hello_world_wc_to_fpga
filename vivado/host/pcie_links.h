@@ -1,15 +1,4 @@
-/*
- * PCIe link layout of the loaded bitstream, shared by wcbw_host and the start-overhead tests.
- *
- *   gen3x16   one device 10ee:9f30 (Gen3 x16): BAR0 = all push windows, BAR2 = control, S_AXI_B = results
- *   gen4x8x4  the slot is bifurcated x8 / x4 / x4 (BIOS) and the bitstream has two XDMA bridges:
- *             link A 10ee:9f48 (Gen4 x8):  BAR0 = the in1 windows (even p), BAR2 = control, S_AXI_B = results
- *             link B 10ee:9f44 (Gen4 x4):  BAR0 = the in2 windows (odd p)
- *   Window p sits at p * 2 MB in the BAR0 of the link that carries it: window_base(p).
- *
- * Every BAR0 is mapped through sysfs resource0_wc, and the host refuses to run unless the kernel's PAT table
- * records that range as write-combining (x86 PAT silently adopts an earlier reservation of another type).
- */
+// PCIe link layout (gen3x16, or gen4x8x4 with links A / B), BAR0 / BAR2 mapping and WC check for all host programs.
 #pragma once
 #include <cerrno>
 #include <cstdint>
@@ -80,8 +69,7 @@ static uint8_t* map_bar(const std::string& bdf, const std::string& file, size_t 
     if (m == MAP_FAILED) fail("mmap " + p + ": " + std::strerror(errno));
     return static_cast<uint8_t*>(m);
 }
-// PAT memtype the kernel holds for the physical range containing addr ("" if not readable / no entry).
-// Line format (Linux 5.15 memtype_seq_show): "PAT: [mem 0x%016Lx-0x%016Lx] %s", end exclusive.
+// PAT memtype the kernel holds for addr's physical range, from pat_memtype_list ("" if unknown).
 static std::string pat_type(uint64_t addr, std::string* line_out = nullptr) {
     std::ifstream f("/sys/kernel/debug/x86/pat_memtype_list");
     if (!f) return "";

@@ -1,21 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the kernel-start overhead tests (make run-v1 / run-v2 / run-v3, or make run-overhead).
-
-  version 1 (start_overhead_v1): host sets ap_start of vadd_push for every call
-  version 2 (start_overhead_v2): vadd_persist started once, waits for the host's data (in-band job header)
-  version 3 (start_overhead_v3): vadd_free free-running (ap_ctrl_none), no control registers; optional: its
-                                 columns are printed only if its CSV exists
-
-Both detect the result the same way (last output word in host memory), so per buffer size:
-  start cost  = v1.result - v2.result   what launching with args + ap_start adds before the result is there
-  call cost   = v1.call   - v2.result   what a whole v1 call adds (also ap_done read + ap_continue) before
-                                        the next call can be launched
-  first-call  = first - warm median, per version: the first-execution overhead (should be ~0 in this flow)
-  v2 - v3     = v2.result - v3.result: what remains of having a control interface at all (v2 and v3 do the
-                same work per call; expected ~0, so any difference is noise or the kernel itself)
-
-  python3 host/compare_overhead.py [v1.csv] [v2.csv] [v3.csv]
-"""
+"""Compare start-overhead v1 / v2 / v3 CSVs per size: start cost, call cost, first-call overhead."""
 import csv
 import math
 import sys

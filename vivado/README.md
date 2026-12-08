@@ -125,8 +125,7 @@ Options: `OH_ARGS` (all versions; keep them the same for a fair compare): `-n 20
 `--sizes 64,4K,64K`, `--cpu C` (default: last CPU local to the card), `--gap-us U` (sleep before every call:
 calls that arrive cold), `--flush` (clflush in1 / in2 / out before every call). `V1_ARGS`: `--push-first`
 (data first, ap_start last, sizes up to 32 KiB, so `result − start` is the pure start latency), `--args-once`
-(`ap_start` only). `V2_ARGS`: `--start-gap-us U`; `V3_ARGS`: the same, counted from the first STAT. `make csim` runs the
-C-simulation of all three kernels.
+(`ap_start` only). `make csim` runs the C-simulation of all three kernels.
 
 ## Two Gen4 links: `PCIE=gen4x8x4`
 One Gen3 x16 link reaches only about 5.25 GB/s for WC pushes (posted-write credits, see above). A Gen4 x8 link has the

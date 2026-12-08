@@ -1,20 +1,4 @@
-/*
- * wc_size: estimate the CPU's write-combining (WC) buffers: bytes per buffer, number of buffers, total bytes.
- *
- * Runs on normal memory with non-temporal stores (movnti), which also use the CPU's WC buffers. No root, no FPGA
- * and no BAR access (partial lines sent to the push windows would never be released and could stall the CPU).
- *
- * Test 1, bytes per buffer: 64 streams (more than the CPU has buffers), each visit writes B bytes to one stream.
- *   Coming back later to the same buffer is too late: it was already flushed. Writing less than one whole buffer
- *   per visit is therefore slow per byte. The smallest B that is no longer slow = the size of one buffer.
- * Test 2, number of buffers: keep N lines open at once. Each round writes 8 bytes to each of the N lines, so every
- *   line fills up after 8 rounds. Once N exceeds the number of buffers, lines get flushed half full.
- *   Control: the same stores, but each line is finished before the next one starts. Only the order differs, so
- *   (interleaved / control) cancels memory speed. The estimate is the last N before the ratio jumps.
- *   Both line layouts (neighbours, spread out) must agree, otherwise no count is reported.
- *
- *   ./wc_size [--cpu C] [--max-n 32] [--reps 15] [--mb 16] [--csv FILE]
- */
+// wc_size: estimate the CPU's write-combining buffers (bytes per buffer, count) with movnti on normal memory, no FPGA.
 #include <algorithm>
 #include <cerrno>
 #include <chrono>

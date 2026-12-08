@@ -1,22 +1,10 @@
-/*
- * Shared host code for the kernel-start overhead test (wcbw_overhead.bit, make bitstream-overhead):
- *   start_overhead_v1.cpp  version 1: the host sets ap_start of vadd_push for every call   (push windows 0 / 1)
- *   start_overhead_v2.cpp  version 2: vadd_persist is started once and waits for the host's data  (windows 2 / 3)
- *   start_overhead_v3.cpp  version 3: vadd_free is free-running (ap_ctrl_none), no control registers  (windows 4 / 5)
- * All push their inputs with write-combining stores into BAR0 and detect the result the same way: the last
- * 32-bit word of the output in host memory changes from a sentinel. So the versions differ only in how a
- * call is launched (and, for version 1, in the ap_done / ap_continue handshake after it).
- *
- * Device access, WC check and host memory are the same as in wcbw_host.cpp: sysfs BAR files (BAR0 through
- * resource0_wc, checked against the kernel PAT table), one 1 GB hugepage, physical addresses from pagemap.
- * PCIe layout (pcie_links.h): Gen3 x16 (one device), or Gen4 x8 + x4 (PCIE=gen4x8x4): the in1 windows (0, 2, 4) on
- * link A, the in2 windows (1, 3, 5) on link B; control and results on link A. CSV names then get _gen4x8x4.
- */
+// Shared host code of start-overhead v1 / v2 / v3: BAR + window access, host memory, options, timing, CSV.
 #pragma once
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -57,6 +45,7 @@ static const uint64_t R_CTRL = 0x00, R_SPILL_LOG = 0x10, R_LINES_IN = 0x40, R_LI
 static const uint32_t SENTINEL = 0xDEADBEEFu;           // never a result: in1 + in2 = 4 i + 7 for i < 2^26
 static const size_t MAX_BYTES = 256ull << 20;           // per buffer (in1, in2, out, ref in one 1 GB hugepage)
 static const uint32_t AP_START = 0x1, AP_DONE = 0x2, AP_IDLE = 0x4, AP_CONTINUE = 0x10;
+static const double TIMEOUT_US = 5e6;                   // no result / ap_done after 5 s: give up
 
 [[noreturn]] static void die(const std::string& m) {
     std::cerr << "ERROR: " << m << "\n";
@@ -64,6 +53,19 @@ static const uint32_t AP_START = 0x1, AP_DONE = 0x2, AP_IDLE = 0x4, AP_CONTINUE 
 }
 static double us_between(clk::time_point a, clk::time_point b) {
     return std::chrono::duration<double, std::micro>(b - a).count();
+}
+static void sleep_us(double us) {
+    if (us <= 0) return;
+    timespec ts{(time_t)(us / 1e6), (long)(std::fmod(us, 1e6) * 1e3)};
+    nanosleep(&ts, nullptr);
+}
+
+// SIGINT / SIGTERM only set this flag: the call in flight finishes, then the program stops the kernel cleanly
+inline volatile std::sig_atomic_t g_stop = 0;
+inline void stop_on_signals() {
+    auto on_signal = [](int) { g_stop = 1; };
+    std::signal(SIGINT, on_signal);
+    std::signal(SIGTERM, on_signal);
 }
 
 // ------------------------------------------------------------------ host memory
@@ -194,7 +196,7 @@ __attribute__((target("clflushopt"))) static void flush_range(const void* p, siz
     for (size_t o = 0; o < n; o += 64) _mm_clflushopt(const_cast<uint8_t*>(c + o));
 }
 
-// ------------------------------------------------------------------ options shared by both versions
+// ------------------------------------------------------------------ options shared by all versions
 struct Opts {
     std::string bdf, bdf_b, outdir = "results";
     std::vector<size_t> sizes;     // bytes per buffer, multiples of 64
@@ -232,33 +234,42 @@ static const char* COMMON_USAGE =
     "  --flush            clflush in1 / in2 / out before every call (cold caches)\n"
     "  -o DIR             CSV directory (default results)\n"
     "  --allow-non-wc     run even if BAR0 is not mapped write-combining (CSV gets _NOT_WC)\n";
-// returns false if s is not a common option (the caller then handles it)
-static bool parse_common(Opts& o, int& a, int argc, char** argv) {
-    std::string s = argv[a];
-    auto nxt = [&]() -> std::string {
-        if (a + 1 >= argc) die("missing value for " + s);
-        return argv[++a];
-    };
-    if (s == "--bdf") o.bdf = nxt();
-    else if (s == "--bdf-b") o.bdf_b = nxt();
-    else if (s == "--sizes") o.sizes = parse_sizes(nxt());
-    else if (s == "-n" || s == "--iter") o.iters = std::stoi(nxt());
-    else if (s == "--chunk") o.chunk = std::stoul(nxt());
-    else if (s == "--cpu") o.cpu = std::stoi(nxt());
-    else if (s == "--gap-us") o.gap_us = std::stod(nxt());
-    else if (s == "--flush") o.flush = true;
-    else if (s == "-o" || s == "--out") o.outdir = nxt();
-    else if (s == "--allow-non-wc") o.allow_non_wc = true;
-    else return false;
-    return true;
-}
-static void check_opts(const Opts& o) {
+// Parse the common options into o; extra(s, next) handles the version's own ones (false = unknown).
+template <class Extra>
+static void parse_args(Opts& o, int argc, char** argv, const std::string& usage, Extra extra) {
+    for (int a = 1; a < argc; a++) {
+        std::string s = argv[a];
+        auto next = [&]() -> std::string {
+            if (a + 1 >= argc) die("missing value for " + s);
+            return argv[++a];
+        };
+        if (s == "--bdf") o.bdf = next();
+        else if (s == "--bdf-b") o.bdf_b = next();
+        else if (s == "--sizes") o.sizes = parse_sizes(next());
+        else if (s == "-n" || s == "--iter") o.iters = std::stoi(next());
+        else if (s == "--chunk") o.chunk = std::stoul(next());
+        else if (s == "--cpu") o.cpu = std::stoi(next());
+        else if (s == "--gap-us") o.gap_us = std::stod(next());
+        else if (s == "--flush") o.flush = true;
+        else if (s == "-o" || s == "--out") o.outdir = next();
+        else if (s == "--allow-non-wc") o.allow_non_wc = true;
+        else if (s == "-h" || s == "--help") {
+            std::cout << "usage: sudo " << argv[0] << " " << usage << COMMON_USAGE;
+            std::exit(0);
+        } else if (!extra(s, next)) die("unknown argument " + s + " (--help)");
+    }
     if (o.iters < 1) die("-n must be >= 1");
     if (o.chunk % 64 || o.chunk == 0 || o.chunk > 16384) die("--chunk must be a multiple of 64, at most 16 KB");
     for (size_t b : o.sizes) {
         if (b % 64) die("sizes must be multiples of 64 bytes (one 512-bit line)");
         if (b > MAX_BYTES) die("max 256 MiB per buffer");
     }
+    if (mkdir(o.outdir.c_str(), 0755) != 0 && errno != EEXIST) die("cannot create output directory " + o.outdir);
+}
+// versions 2 / 3: a job announces its lines in a header; an empty job would leave nothing to observe
+inline void forbid_zero_size(const Opts& o, const char* version) {
+    for (size_t b : o.sizes)
+        if (b == 0) die(std::string(version) + " has no zero-byte call (an empty job leaves nothing to observe)");
 }
 
 // ------------------------------------------------------------------ the card + host memory
@@ -336,14 +347,18 @@ static void prepare_call(Card& c, const Opts& o, size_t bytes) {
         flush_range(c.out, std::max<size_t>(bytes, 64));
     }
     _mm_mfence();
-    if (o.gap_us > 0) {
-        timespec ts{(time_t)(o.gap_us / 1e6), (long)(std::fmod(o.gap_us, 1e6) * 1e3)};
-        nanosleep(&ts, nullptr);
-    }
+    sleep_us(o.gap_us);
 }
-// Check out == in1 + in2 after the last word was seen. OK; LATE = some words arrived only after the last word
-// (the FPGA's writes reached host memory out of order, e.g. PCIe relaxed ordering: the "result" time of that
-// call is then optimistic); BAD = still wrong 100 us later.
+// timed: push in1 / in2 into windows w1 / w2, interleaved in o.chunk pieces (the kernel consumes them in lockstep)
+static inline void push_inputs(Card& c, const Opts& o, int w1, int w2, size_t bytes) {
+    for (size_t off = 0; off < bytes; off += o.chunk) {
+        size_t n = std::min(o.chunk, bytes - off);
+        c.win.push(w1, reinterpret_cast<const uint8_t*>(c.src1) + off, n);
+        c.win.push(w2, reinterpret_cast<const uint8_t*>(c.src2) + off, n);
+    }
+    _mm_sfence();
+}
+// Check out == in1 + in2: OK, LATE (words landed after the last one: "result" time optimistic) or BAD.
 enum class Check { OK, LATE, BAD };
 static Check check_result(const Card& c, size_t bytes, size_t* bad) {
     if (std::memcmp(c.out, c.ref, bytes) == 0) return Check::OK;
@@ -385,6 +400,15 @@ struct Series {   // one metric of one size: the first call and the warm calls a
     std::vector<double> warm;
     Series(const char* m) : metric(m) {}
 };
+// store call it's values, one per series (call 0 = the first call of the size, the rest = warm calls)
+static void record(std::vector<Series>& ss, int it, std::initializer_list<double> v) {
+    auto s = ss.begin();
+    for (double x : v) {
+        if (it == 0) s->first = x;
+        else s->warm.push_back(x);
+        ++s;
+    }
+}
 struct Summary {
     double min, median, mean, p99, max;
 };
@@ -429,6 +453,58 @@ static std::string variant_tag(const Opts& o, const std::string& extra) {
     if (o.flush) v += (v.empty() ? "" : "+") + std::string("flush");
     if (o.gap_us > 0) v += (v.empty() ? "" : "+") + std::string("gap") + std::to_string((long)o.gap_us) + "us";
     return v.empty() ? "default" : v;
+}
+
+// ------------------------------------------------------------------ CSV file + end of a run
+struct Csv {
+    std::string path;
+    std::ofstream f;
+    Csv(const Opts& o, const Card& c, const std::string& name)   // e.g. results/start_overhead_v1_gen4x8x4.csv
+        : path(o.outdir + "/" + name + c.L.suffix() + (c.is_wc ? "" : "_NOT_WC") + ".csv"), f(path) {
+        if (!f) die("cannot write " + path);
+        f << CSV_HEADER;
+    }
+};
+// final checks shared by all versions: windows (no errors, every pushed line consumed), results, CSV written
+static int finish(Card& c, std::initializer_list<int> wins, Checker& check, long calls, Csv& csv, bool ok) {
+    std::cout << "window state:" << c.win.status(wins) << "\n";
+    if (!c.win.check(wins)) ok = false;
+    if (!check.summary(calls)) ok = false;
+    csv.f.flush();
+    if (!csv.f) die("writing " + csv.path + " failed");
+    std::cout << "Results written to " << csv.path << "\n" << (ok ? "TEST PASSED\n" : "TEST FAILED\n");
+    return ok ? 0 : 1;
+}
+
+// Versions 2 / 3: each call = header line + in1 / in2 [push], output seen [result]; false if interrupted.
+template <class PushHeader, class Diag>
+static bool run_inband_jobs(Card& c, const Opts& o, int w1, int w2, const char* kernel, const char* version,
+                            const std::string& variant, Csv& csv, Checker& check, uint32_t& jobs,
+                            PushHeader push_header, Diag diag) {
+    for (size_t bytes : o.sizes) {
+        const volatile uint32_t* last = c.out + bytes / 4 - 1;
+        std::vector<Series> ss = {{"push"}, {"result"}};
+        for (int it = 0; it <= o.iters && !g_stop; ++it) {
+            prepare_call(c, o, bytes);
+            clk::time_point t0 = clk::now();
+            push_header((uint32_t)(bytes / 64));
+            push_inputs(c, o, w1, w2, bytes);
+            clk::time_point tp = clk::now();
+            if (!wait_result(last, TIMEOUT_US))
+                die(std::string("no result from ") + kernel + " after 5 s (size " + size_label(bytes) + ", job " +
+                    std::to_string(jobs + 1) + diag() + ");" + c.win.status({w1, w2}));
+            clk::time_point tr = clk::now();
+            ++jobs;
+            record(ss, it, {us_between(t0, tp), us_between(t0, tr)});
+            check(c, bytes, it);
+        }
+        if (g_stop) {
+            std::cout << "interrupted (partial size not reported)\n";
+            return false;
+        }
+        report(csv.f, version, variant, bytes, ss);
+    }
+    return true;
 }
 
 }  // namespace oh

@@ -1,44 +1,4 @@
-/*
- * vadd_push PCIe bandwidth test: the CPU pushes vadd's inputs with write-combining (WC) stores through a BAR, the
- * FPGA adds them and writes the result back to host memory over the slave bridge.
- *
- * Sweep and statistics as in the original hello_world_slave_bridge host: sizes 4 KiB x4 .. 256 MiB per buffer,
- * 20 timed iterations after 3 warm-ups, 50 zero-byte runs, median / min / mean, the same CSV columns.
- * No XRT: vadd_push is started by writing its s_axi_control registers over BAR2 and polled for ap_done
- * (ap_ctrl_chain: ap_start, poll ap_done, ap_continue -- the handshake XRT itself performs). Host buffers live in
- * one 1 GB hugepage (physically contiguous; the kernel writes `out` to it by physical address, iommu=pt).
- *
- * Bitstream (../bd/wcbw_bd.tcl, make bitstream), device 10ee:9f30, XDMA AXI-Bridge mode, PCIe Gen3 x16:
- *   BAR0 16 MB prefetchable, mapped through sysfs resource0_wc (write-combining):
- *        push window p at p * 2 MB (0 = vadd_push.in1, 1 = vadd_push.in2)
- *        data: line n of a window's stream at (n % 16384) * 64; registers at +0x10_1000
- *   BAR2 1 MB: vadd_push s_axi_control at +0x30000
- *   kernel AXI 0x1000_0000_0000 + phys -> S_AXI_B -> host memory (slave bridge)
- *
- * One measured iteration ("start .. done seen" round trip):
- *   write args + ap_start -> CPU pushes in1 / in2 (AVX2 non-temporal stores into the WC-mapped BAR0, interleaved
- *   in --chunk pieces since vadd_push consumes both streams in lockstep) -> one sfence -> poll ap_done
- *   rows: vadd      = whole round trip (3N bytes over PCIe: 2N host->FPGA, N FPGA->host)
- *         vadd_wc   = start of the push .. sfence returned (CPU-side push time for 2N bytes)
- *         vadd_krnl = sfence .. ap_done (drain)
- *
- * WC verification: the attribute the CPU really uses for BAR0 is the PAT memtype the kernel recorded for that
- * physical range (resource0_wc asks for write-combining, but x86 PAT silently adopts an existing reservation of
- * another type). While BAR0 is mapped, the host reads /sys/kernel/debug/x86/pat_memtype_list and refuses to run
- * unless the entry covering BAR0 says "write-combining" (--allow-non-wc overrides; CSV then *_NOT_WC.csv).
- *
- * Two Gen4 links (bitstream built with PCIE=gen4x8x4, slot bifurcated x8 / x4 / x4): link A 10ee:9f48 (Gen4 x8)
- * carries in1 (window 0), BAR2 control and the results; link B 10ee:9f44 (Gen4 x4) carries in2 (window 1), each
- * window at the same offset in its own link's BAR0 (pcie_links.h). Both BAR0s must be write-combining. By default
- * two CPU threads push then: this thread in1 over link A, a second one in2 over link B (--threads 1: one thread
- * interleaving both, as on Gen3 x16). Each link has its own hub, so a thread that runs ahead is only held off by
- * its own window. CSV: pcie_bw_vivado_vadd_push_gen4x8x4.csv.
- *
- * Needs root (pagemap physical addresses, debugfs, sysfs BAR files); see ../hw/bringup.sh (make program).
- *
- *   sudo ./wcbw_host [--bdf <bdf>] [--bdf-b <bdf>] [-m 256] [-n 20] [--chunk 4096] [--threads 1|2]
- *                    [--cpu C] [--cpu2 C] [-o <dir>] [--allow-non-wc]
- */
+// wcbw_host: vadd_push PCIe bandwidth test; the CPU WC-pushes in1 / in2 into BAR0, the FPGA writes the sum to host memory.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -184,8 +144,7 @@ struct Ctl {
     }
 };
 
-// Second push thread (two links): pushes in2 into window 1 whenever the main thread posts a job, then sfence.
-// Spins between jobs, so a job starts without any wake-up delay.
+// Second push thread (two links): spins until a job is posted, pushes in2 into window 1, then sfence.
 struct Pusher {
     Windows* win = nullptr;
     const uint8_t* src = nullptr;

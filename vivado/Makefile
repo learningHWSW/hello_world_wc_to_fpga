@@ -96,8 +96,6 @@ Kernel-start overhead test (bitstream $(OH_BIT).bit = vadd_push on windows 0/1 +
   make run-overhead       run-v1 + run-v2 + run-v3 + compare
   Variables: OH_ARGS (all versions) e.g. "-n 2000 --sizes 64,4K,64K --gap-us 1000 --flush --cpu 5"
              V1_ARGS (version 1 only) "--push-first" (start bit after the data) "--args-once" (ap_start only)
-             V2_ARGS (version 2 only) "--start-gap-us 1000"
-             V3_ARGS (version 3 only) "--start-gap-us 1000" (after the first STAT)
   Session: make all-overhead && make program-overhead && make run-overhead && make restore
 endef
 export HELP_TEXT
@@ -235,9 +233,9 @@ $(OH_BITFILE):
 run-v1: host/start_overhead_v1
 	sudo host/start_overhead_v1 -o $(OUT) $(OH_ARGS) $(V1_ARGS)
 run-v2: host/start_overhead_v2
-	sudo host/start_overhead_v2 -o $(OUT) $(OH_ARGS) $(V2_ARGS)
+	sudo host/start_overhead_v2 -o $(OUT) $(OH_ARGS)
 run-v3: host/start_overhead_v3
-	sudo host/start_overhead_v3 -o $(OUT) $(OH_ARGS) $(V3_ARGS)
+	sudo host/start_overhead_v3 -o $(OUT) $(OH_ARGS)
 compare:
 	python3 host/compare_overhead.py $(OH_CSVS)
 run-overhead: run-v1 run-v2 run-v3
