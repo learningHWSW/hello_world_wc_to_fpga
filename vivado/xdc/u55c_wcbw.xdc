@@ -1,9 +1,7 @@
 # Alveo U55C pins: copied from ProtoXL/protoxl/push/xdc/u55c_push.xdc (read from the U55C shell checkpoint).
 
-# PCIe x16 (PCIE4CE4_X1Y0, GTY X1Y0..X1Y15 are placed by the XDMA IP); reference clock and PERST#
-set_property PACKAGE_PIN AR15 [get_ports {pcie_refclk_clk_p}]
-set_property PACKAGE_PIN AR14 [get_ports {pcie_refclk_clk_n}]
-create_clock -name pcie_refclk -period 10.000 [get_ports {pcie_refclk_clk_p}]
+# PCIe: the reference clock(s) depend on the link layout -> xdc/u55c_pcie_<PCIE>.xdc (gen3x16 / gen4x8x4); the GT
+# lanes are placed by the XDMA IP(s). PERST# (one for the whole edge connector, shared by both links when bifurcated):
 set_property PACKAGE_PIN BF41 [get_ports pcie_perstn]
 set_property IOSTANDARD LVCMOS18 [get_ports pcie_perstn]
 set_property PULLUP true [get_ports pcie_perstn]

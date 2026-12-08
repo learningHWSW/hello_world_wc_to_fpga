@@ -8,7 +8,9 @@
 #   0. refuse if someone uses the card through XRT (FORCE=1 overrides)
 #   1. detach the card from XRT (xocl / xclmgmt) and remove it from the PCI tree
 #   2. load the bitstream over USB-JTAG (volatile: a cold power cycle restores the flashed XRT shell)
-#   3. rescan PCI: the design appears as 10ee:9f30 (XDMA AXI-Bridge mode; no driver binds)
+#   3. rescan PCI: the design appears as 10ee:9f30 (XDMA AXI-Bridge mode; no driver binds), or, for a PCIE=gen4x8x4
+#      bitstream (slot bifurcated x8/x4/x4 in the BIOS), as two devices: link A 10ee:9f48 (Gen4 x8) + link B 9f44 (x4).
+#      Steps 4-8 then run for each device (bus mastering is what link A needs; link B only carries pushes).
 #   4. enable memory decoding AND bus mastering (vadd_push writes `out` to host memory through the slave bridge)
 #   5. check BAR0 = 16 MB prefetchable (resource0_wc) and BAR2 = 1 MB. If they do not fit the slot's
 #      window sized at boot for the XRT shell: then warm-reboot (sudo reboot) and run this script again
@@ -35,9 +37,11 @@ done
 run() { echo "+ $*"; [ "$DRY" = 1 ] || "$@"; }
 die() { echo "ERROR: $*" >&2; exit 1; }
 [ "$DRY" = 1 ] || [ "$(id -u)" = 0 ] || die "run as root (sudo env PATH=\$PATH $0)"
+# design devices: 9f30 = Gen3 x16 (single link); 9f48 = Gen4 x8 link A, 9f44 = Gen4 x4 link B
 find_dev() { for f in /sys/bus/pci/devices/*; do
-    [ "$(cat "$f/vendor" 2>/dev/null)" = 0x10ee ] && [ "$(cat "$f/device" 2>/dev/null)" = 0x9f30 ] && basename "$f"; done; true; }
-BDF="$(find_dev | head -1)"
+    [ "$(cat "$f/vendor" 2>/dev/null)" = 0x10ee ] || continue
+    case "$(cat "$f/device" 2>/dev/null)" in 0x9f30|0x9f48|0x9f44) basename "$f" ;; esac; done; true; }
+devid() { cat /sys/bus/pci/devices/$1/device; }
 
 if [ "$PROG" = 1 ]; then
     [ -f "$BIT" ] || die "bitstream not found: $BIT (make bitstream)"
@@ -72,12 +76,27 @@ if [ "$PROG" = 1 ]; then
     echo "== 3. rescan PCI"
     run sh -c "echo 1 > /sys/bus/pci/rescan"
     [ "$DRY" = 1 ] || sleep 2
-    BDF="$(find_dev | head -1)"
 fi
-[ "$DRY" = 1 ] && BDF="${BDF:-<bdf>}"
-[ -n "$BDF" ] || die "no 10ee:9f30 after rescan (warm reboot, then: $0 --no-program)"
+DEVS="$(find_dev)"
+[ "$DRY" = 1 ] && DEVS="${DEVS:-<bdf>}"
+[ -n "$DEVS" ] || die "no design device (10ee:9f30, or 9f48 + 9f44) after rescan (warm reboot, then: $0 --no-program)"
+if [ "$DRY" = 0 ]; then
+    ids="$(for d in $DEVS; do devid $d; done | sort | xargs)"
+    case "$ids" in
+        0x9f30) echo "   layout gen3x16: $DEVS" ;;
+        "0x9f44 0x9f48") echo "   layout gen4x8x4: $(for d in $DEVS; do echo -n "$d=$(devid $d) "; done)" ;;
+        0x9f48) die "only link A (9f48) is on PCI, link B (9f44, Gen4 x4 on edge lanes 8-11) is missing: is the slot
+       bifurcated x8/x4/x4 in the BIOS? If it is: the host's x4 port had no window at boot -> warm-reboot
+       (sudo reboot; the FPGA keeps this image), then: sudo env PATH=\$PATH $0 --no-program" ;;
+        *) die "unexpected set of design devices: $ids" ;;
+    esac
+fi
+
+for BDF in $DEVS; do
 S=/sys/bus/pci/devices/$BDF
-echo "   design at $BDF"
+ID="$( [ "$DRY" = 1 ] && echo '<id>' || devid $BDF )"
+case "$ID" in 0x9f48) WANT="16.0 GT/s x8" ;; 0x9f44) WANT="16.0 GT/s x4" ;; *) WANT="8.0 GT/s x16" ;; esac
+echo; echo "######## device $BDF ($ID), built for $WANT"
 
 echo "== 4. memory decoding + bus master"
 run sh -c "echo 1 > $S/enable"
@@ -97,8 +116,32 @@ if [ "$DRY" = 0 ]; then
         echo "   Warm-reboot now (sudo reboot; the FPGA keeps this image), then: sudo env PATH=\$PATH $0 --no-program"
         exit 1; }
     echo "   BAR0 16 MB prefetchable, resource0_wc present"
+    if [ "$ID" != 0x9f44 ]; then
+        b2=$(awk 'NR==3 {s=strtonum($1); e=strtonum($2); if (e>0) print e-s+1; else print 0}' $S/resource)
+        [ "$b2" = 1048576 ] || { echo "   BAR2 (1 MB, control) not placed: warm-reboot, then $0 --no-program"; exit 1; }
+    fi
 fi
 
+echo "== 7. PAT entries over BAR0 (before the test maps it: should be none, or write-combining)"
+if [ "$DRY" = 0 ]; then
+    start=$(awk 'NR==1 {printf "%016x", strtonum($1)}' $S/resource)
+    ent="$(grep -i "0x$start-" /sys/kernel/debug/x86/pat_memtype_list || true)"
+    echo "   ${ent:-<no entry: nobody has mapped BAR0 yet -- the resource0_wc mapping of the host program will reserve it WC>}"
+    if [ -n "$ent" ] && ! echo "$ent" | grep -q write-combining; then
+        echo "   WARNING: BAR0 already reserved non-WC; a WC mapping would be downgraded. Remove whatever mapped it."
+    fi
+fi
+
+echo "== 8. link"
+if [ "$DRY" = 0 ]; then
+    got="$(cat $S/current_link_speed | awk '{print $1}') GT/s x$(cat $S/current_link_width)"
+    echo "   $got (built for $WANT)"
+    [ "$got" = "$WANT" ] || echo "   WARNING: trained below what the bitstream is built for (BIOS bifurcation / slot speed?)"
+    lspci -s "$BDF" -vv 2>/dev/null | grep -E "MaxPayload|MaxReadReq|LnkSta:" | sed 's/^\s*/   /'
+fi
+done
+
+echo
 echo "== 6. 1 GB hugepage"
 H=/sys/kernel/mm/hugepages/hugepages-1048576kB
 if [ "$DRY" = 0 ]; then
@@ -108,21 +151,5 @@ if [ "$DRY" = 0 ]; then
     echo "   1 GB hugepages: total $(cat $H/nr_hugepages) free $(cat $H/free_hugepages)"
     [ "$(cat $H/free_hugepages)" -ge 1 ] || die "no free 1 GB hugepage (memory fragmented: reboot, keep hugepages=4 on the cmdline)"
 fi
-
-echo "== 7. PAT entries over BAR0 (before the test maps it: should be none, or write-combining)"
-if [ "$DRY" = 0 ]; then
-    start=$(awk 'NR==1 {printf "%016x", strtonum($1)}' $S/resource)
-    ent="$(grep -i "0x$start-" /sys/kernel/debug/x86/pat_memtype_list || true)"
-    echo "   ${ent:-<no entry: nobody has mapped BAR0 yet -- the resource0_wc mapping of wcbw_host will reserve it WC>}"
-    if [ -n "$ent" ] && ! echo "$ent" | grep -q write-combining; then
-        echo "   WARNING: BAR0 already reserved non-WC; a WC mapping would be downgraded. Remove whatever mapped it."
-    fi
-fi
-
-echo "== 8. link"
-if [ "$DRY" = 0 ]; then
-    echo "   $(cat $S/current_link_speed) x$(cat $S/current_link_width)"
-    lspci -s "$BDF" -vv 2>/dev/null | grep -E "MaxPayload|MaxReadReq|LnkSta:" | sed 's/^\s*/   /'
-fi
-echo "READY: sudo $top/host/wcbw_host -o <results dir>        (or: make run)"
+echo "READY: sudo $top/host/wcbw_host -o <results dir>        (or: make run [PCIE=gen4x8x4])"
 echo "       give the card back afterwards: sudo env PATH=\$PATH $here/restore.sh"

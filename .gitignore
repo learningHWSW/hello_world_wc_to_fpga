@@ -7,6 +7,10 @@ vivado/build/
 
 # host program binary (rebuilt with `make host`)
 vivado/host/wcbw_host
+vivado/host/wc_size
+vivado/host/start_overhead_v1
+vivado/host/start_overhead_v2
+vivado/host/start_overhead_v3
 
 # ---------------------------------------------------------------- tool scratch files
 .Xil/
