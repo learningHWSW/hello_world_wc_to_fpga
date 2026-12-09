@@ -58,7 +58,7 @@ v2 can't keep `out` / `size` in registers: a free-running dataflow kernel reads 
 **Cold calls only.** Only the first call of a process is cold, so each measured call runs in its own fresh
 process: one call per input size (128 B … 2 MiB: in1 + in2, 64 B … 1 MiB each), checked, one number per metric. Metrics are µs from the start of the
 call: `push`, `result`; v1 also has `start`, `done`, `call`. CSVs: `results/start_overhead_cold_v{1,2}.csv`, one row
-per size. The compare table shows `start` = v1 result − v2 result and `call` = v1 call − v2 result.
+per size. The compare table shows each push rate (GB/s), `start` = v1 result − v2 result and `call` = v1 call − v2 result.
 ```
 make program-overhead && make run-overhead    # v1 + v2 + compare table
 ```
