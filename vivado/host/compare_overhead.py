@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Compare the cold-run CSVs of start-overhead v1 / v2 / v3 per size (medians of the cold calls)."""
+"""Compare the cold-call CSVs of start-overhead v1 / v2 / v3 per size."""
 import csv
 import sys
 
 
 def load(path):
     with open(path, newline="") as f:
-        return {(int(r["bytes_per_buffer"]), r["metric"]): float(r["median_us"]) for r in csv.DictReader(f)}
+        rows = {}
+        for r in csv.DictReader(f):
+            for k, v in r.items():
+                if k.endswith("_us"):
+                    rows[(int(r["bytes_per_buffer"]), k[:-3])] = float(v)
+        return rows
 
 
 def label(b):
@@ -25,7 +30,7 @@ def main():
     v1, v2, v3 = (runs + [None] * 3)[:3]
     if v1 is None or v2 is None:
         sys.exit("ERROR: need v1 and v2 (make run-v1 run-v2)")
-    print("median of the cold calls, us")
+    print("cold call, us")
     hdr = f"{'buf size':>9} | {'v1 result':>9} {'v1 call':>8} {'v2 result':>9}" + (f" {'v3 result':>9}" if v3 else "") \
         + f" | {'start cost':>10} {'call cost':>9}" + (f" {'v2 - v3':>8}" if v3 else "")
     print(hdr + "\n" + "-" * len(hdr))

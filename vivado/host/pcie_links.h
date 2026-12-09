@@ -127,9 +127,12 @@ static void open_bar0(Link& l, bool allow_non_wc, std::ostream& log) {
 static void describe(const Link& l, const char* want_speed, const char* want_width, std::ostream& log) {
     std::string s = sysdir(l.bdf), sp = rd_file(s + "/current_link_speed"), w = rd_file(s + "/current_link_width");
     log << l.role << " " << l.bdf << " (" << rd_file(s + "/device") << ")  link " << sp << " x" << w << "\n";
-    if (sp.rfind(want_speed, 0) != 0 || w != want_width)
-        log << "WARNING: " << l.role << " trained at " << sp << " x" << w << ", built for " << want_speed << " GT/s x"
-            << want_width << " (BIOS bifurcation / slot?)\n";
+    if (w == "63" || sp.rfind("Unknown", 0) == 0)   // config space reads all ones: the card no longer answers
+        fail(l.role + " " + l.bdf + " is down (config space reads all ones): FPGA lost its configuration or the link "
+             "failed. Reload (make program / make program-overhead) or reboot");
+    if (sp.rfind(want_speed, 0) != 0 || w != want_width)   // degraded link: every number would be wrong
+        fail(l.role + " trained at " + sp + " x" + w + ", built for " + want_speed + " GT/s x" + want_width +
+             " (BIOS bifurcation / slot? reload or reboot)");
 }
 
 // bdf_a / bdf_b: "" = find by device ID

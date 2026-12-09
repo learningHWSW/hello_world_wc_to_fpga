@@ -16,6 +16,7 @@ int main(int argc, char** argv) {
     Card c = open_card(bytes);
     Kernel k = c.kernel(K_PERSIST);
     const int W1 = 2, W2 = 3;
+    require_windows(c, {W1, W2}, "vadd_persist");
     alignas(64) uint32_t hdr[16] = {};
     auto push_header = [&](uint32_t lines, uint32_t cmd) {
         hdr[0] = lines;

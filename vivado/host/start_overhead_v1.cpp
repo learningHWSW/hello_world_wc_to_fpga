@@ -15,6 +15,7 @@ int main(int argc, char** argv) {
     Card c = open_card(bytes);
     Kernel k = c.kernel(K_PUSH);
     const int W1 = 0, W2 = 1;
+    require_windows(c, {W1, W2}, "vadd_push");
     if (k.ctrl() & AP_DONE) k.cont();   // left over from an interrupted run
     if (!(k.ctrl() & AP_IDLE)) die("vadd_push is not idle (a previous run was interrupted mid-call?): make program-overhead");
     c.win.reset(W1);

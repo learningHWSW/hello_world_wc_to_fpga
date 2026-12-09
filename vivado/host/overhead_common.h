@@ -262,6 +262,13 @@ inline Card open_card(size_t max_bytes) {   // max_bytes: largest buffer to fill
     return c;
 }
 
+// die if a push window does not answer (its registers read all ones): the loaded bitstream does not have it
+inline void require_windows(Card& c, std::initializer_list<int> ps, const char* kernel) {
+    for (int p : ps)
+        if (c.win.r64(p, R_ERRORS) == ~0ull)
+            die("push window " + std::to_string(p) + " is not in the loaded bitstream, so it has no " + kernel +
+                " (Gen3 x16 wcbw_overhead.bit has v1 / v2 only; for v3: make all-overhead, or PCIE=gen4x8x4)");
+}
 // untimed preparation before every call: out = sentinel, then all stores done
 inline void prepare_call(Card& c, size_t bytes) {
     std::fill(c.out, c.out + std::max<size_t>(bytes / 4, 1), SENTINEL);
@@ -380,9 +387,8 @@ struct Csv {
     }
 };
 // ------------------------------------------------------------------ cold runs (start-overhead v1 / v2 / v3)
-// Only the first call of a process is cold, so every measured call runs in a fresh process: the program runs
-// itself again with "--cold-child <bytes>" (or -1: a check only), RUNS times per size, and collects the results.
-static const int RUNS = 50;   // cold runs (processes) per size
+// Only the first call of a process is cold, so each measured call runs in a fresh process: the program runs itself
+// again with "--cold-child <bytes>" (or -1: a check only), once per size, and collects the results.
 
 // -2 in the parent (no arguments), else the child's argument
 inline long cold_role(int argc, char** argv) {
@@ -432,14 +438,14 @@ inline ColdResult run_child(char** argv, long arg) {
     for (double x; is >> x;) r.v.push_back(x);
     return r;
 }
-// parent: RUNS cold runs per size -> results/start_overhead_cold_<version>.csv. check_first: one check child before
-// them (v3). count_step > 0: the counter each run reports must grow by exactly that from run to run (v3: job count).
+// parent: one cold call per size -> results/start_overhead_cold_<version>.csv (one row per size, one column per
+// metric). check_first: one check child before them (v3). count_step > 0: the counter each run reports must grow by
+// exactly that from run to run (v3: job count).
 inline int run_cold(char** argv, const char* version, const std::vector<const char*>& metrics, bool check_first,
                     uint64_t count_step) {
     stop_on_signals();   // Ctrl-C: the running child finishes its call, then the parent stops
     std::cout << std::fixed << std::setprecision(2);
-    std::cout << "==== start-overhead " << version << ": cold calls, " << RUNS
-              << " runs per size, each the first call of a fresh process ====\n";
+    std::cout << "==== start-overhead " << version << ": one cold call per size (first call of a fresh process), us ====\n";
     uint64_t prev = 0;
     bool have_prev = false;
     if (check_first) {
@@ -448,44 +454,41 @@ inline int run_cold(char** argv, const char* version, const std::vector<const ch
     }
     std::ofstream csv;
     std::string path;
-    std::cout << std::setw(9) << "buf size" << "  " << std::left << std::setw(8) << "metric" << std::right
-              << std::setw(10) << "min" << std::setw(10) << "median" << std::setw(10) << "mean" << std::setw(10) << "p99"
-              << std::setw(10) << "max" << "   (us from the start of the call)\n";
+    std::cout << std::setw(9) << "buf size";
+    for (const char* m : metrics) std::cout << std::setw(10) << m;
+    std::cout << "\n";
     for (size_t bytes : SIZES) {
-        std::vector<std::vector<double>> vals(metrics.size());
-        for (int r = 0; r < RUNS && !g_stop; ++r) {
-            ColdResult res = run_child(argv, (long)bytes);
-            if (res.v.size() != metrics.size()) die("cold run: expected " + std::to_string(metrics.size()) + " values");
-            if (count_step && have_prev && res.count != prev + count_step)
-                die("job counter " + std::to_string(res.count) + ", expected " + std::to_string(prev + count_step));
-            prev = res.count;
-            have_prev = true;
-            for (size_t m = 0; m < metrics.size(); ++m) vals[m].push_back(res.v[m]);
-            if (!csv.is_open()) {
-                if (mkdir(OUTDIR.c_str(), 0755) != 0 && errno != EEXIST) die("cannot create " + OUTDIR);
-                path = OUTDIR + "/start_overhead_cold_" + version + res.suffix + ".csv";
-                csv.open(path);
-                if (!csv) die("cannot write " + path);
-                csv << "version,bytes_per_buffer,metric,runs,min_us,median_us,mean_us,p99_us,max_us\n";
-            }
-        }
         if (g_stop) {
-            std::cout << "interrupted (partial size not reported)\n";
+            std::cout << "interrupted\n";
             return 1;
         }
-        for (size_t m = 0; m < metrics.size(); ++m) {
-            Summary s = summarize(vals[m]);
-            std::cout << std::setw(9) << size_label(bytes) << "  " << std::left << std::setw(8) << metrics[m]
-                      << std::right << std::setw(10) << s.min << std::setw(10) << s.median << std::setw(10) << s.mean
-                      << std::setw(10) << s.p99 << std::setw(10) << s.max << "\n";
-            csv << std::fixed << std::setprecision(3) << version << "," << bytes << "," << metrics[m] << ","
-                << vals[m].size() << "," << s.min << "," << s.median << "," << s.mean << "," << s.p99 << "," << s.max
-                << "\n";
+        ColdResult res = run_child(argv, (long)bytes);
+        if (res.v.size() != metrics.size()) die("cold run: expected " + std::to_string(metrics.size()) + " values");
+        if (count_step && have_prev && res.count != prev + count_step)
+            die("job counter " + std::to_string(res.count) + ", expected " + std::to_string(prev + count_step));
+        prev = res.count;
+        have_prev = true;
+        if (!csv.is_open()) {
+            if (mkdir(OUTDIR.c_str(), 0755) != 0 && errno != EEXIST) die("cannot create " + OUTDIR);
+            path = OUTDIR + "/start_overhead_cold_" + version + res.suffix + ".csv";
+            csv.open(path);
+            if (!csv) die("cannot write " + path);
+            csv << "version,bytes_per_buffer";
+            for (const char* m : metrics) csv << "," << m << "_us";
+            csv << "\n";
         }
-        csv.flush();
+        std::cout << std::setw(9) << size_label(bytes);
+        csv << std::fixed << std::setprecision(3) << version << "," << bytes;
+        for (double x : res.v) {
+            std::cout << std::setw(10) << x;
+            csv << "," << x;
+        }
+        std::cout << "\n";
+        csv << "\n";
     }
+    csv.flush();
     if (!csv) die("writing " + path + " failed");
-    std::cout << "Results written to " << path << "\nTEST PASSED (every run's output checked)\n";
+    std::cout << "Results written to " << path << "\nTEST PASSED (every call's output checked)\n";
     return 0;
 }
 

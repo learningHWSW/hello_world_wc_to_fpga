@@ -53,10 +53,10 @@ One bitstream (`make all-overhead`) holds three kernels, so all versions share t
 
 All three detect the result the same way: the last word of `out` in host memory changes from a sentinel.
 
-**Cold calls only.** Only the first call of a process is cold, so every measured call runs in its own fresh
-process. Each program runs itself again 50 times per size (64 B … 1 MiB), and each child makes one call, checks it
-and reports. Metrics are µs from the start of the call: `push`, `result`; v1 also has `start`, `done`, `call`.
-CSVs: `results/start_overhead_cold_v{1,2,3}.csv` (min / median / mean / p99 / max over the 50 runs).
+**Cold calls only.** Only the first call of a process is cold, so each measured call runs in its own fresh
+process: one call per size (64 B … 1 MiB), checked, one number per metric. Metrics are µs from the start of the
+call: `push`, `result`; v1 also has `start`, `done`, `call`. CSVs: `results/start_overhead_cold_v{1,2,3}.csv`, one row
+per size.
 - v2 starts its kernel in each child (untimed), then stops it after the job.
 - v3 runs one STAT check first. Each child ends with a STAT, so every job is counted, and the next child knows the
   kernel is idle before it sends data.

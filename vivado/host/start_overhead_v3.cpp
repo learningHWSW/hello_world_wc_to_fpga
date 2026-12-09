@@ -14,6 +14,7 @@ int main(int argc, char** argv) {
     const size_t bytes = arg > 0 ? (size_t)arg : 64;
     Card c = open_card(bytes);
     const int W1 = 4, W2 = 5;
+    require_windows(c, {W1, W2}, "vadd_free");
     alignas(64) uint32_t hdr[16] = {};
     auto push_header = [&](uint32_t lines, uint32_t cmd, uint64_t addr) {
         hdr[0] = lines;
