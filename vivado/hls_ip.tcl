@@ -1,10 +1,10 @@
 # Export one HLS kernel as a Vivado IP.
 #   vitis_hls -f hls_ip.tcl                                   -> vadd_push (src_push/push_kernels.cpp)
-#   HLS_TOP=vadd_persist HLS_SRC=src_push/vadd_persist.cpp vitis_hls -f hls_ip.tcl
+#   HLS_TOP=vadd_none HLS_SRC=src_push/vadd_none.cpp vitis_hls -f hls_ip.tcl
 #                                                             -> build/hls_<top>/sol/impl/ip
 #   HLS_CSIM_TB=src_push/tb/<tb>.cpp ...                      -> C simulation only (build/csim_<top>), no export
 # vadd_push: inputs in1 / in2 are AXI-Streams from the BAR push windows; out is an m_axi port to host memory.
-# vadd_persist: same ports plus jobs_done; started once, jobs announced in-band (start-overhead test, version 2).
+# vadd_none: the same kernel with ap_ctrl_none, out / size in a header line on in1 (start-overhead test, version 2).
 # -flow_target vitis keeps the interfaces the Vitis flow generates (s_axi_control with 64-bit buffer addresses,
 # ap_ctrl_chain, m_axi defaults), 300 MHz target as on the Vitis U55C platform.
 set here [file normalize [file dirname [info script]]]

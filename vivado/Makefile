@@ -24,20 +24,19 @@ BITFILE  = build/bitstreams/$(BIT).bit
 VDIR     = build/vivado_vadd_push$(PSFX)
 IP_STAMP = build/hls_vadd_push/sol/impl/ip/component.xml
 CSV      = $(OUT)/pcie_bw_vivado_vadd_push$(PSFX).csv
-# kernel-start overhead test: vadd_push (version 1, ap_start per call) + vadd_persist (version 2, started once)
-# + vadd_free (version 3, ap_ctrl_none: free-running, no control interface)
+# kernel-start overhead test: vadd_push (version 1, ap_start per call) + vadd_none (version 2: the same kernel with
+# ap_ctrl_none, free-running, its arguments in a header line)
 OH_BIT        = wcbw_overhead$(PSFX)
 OH_BITFILE    = build/bitstreams/$(OH_BIT).bit
 OH_VDIR       = build/vivado_overhead$(PSFX)
-PERSIST_STAMP = build/hls_vadd_persist/sol/impl/ip/component.xml
-FREE_STAMP    = build/hls_vadd_free/sol/impl/ip/component.xml
-OH_STAMPS     = $(IP_STAMP) $(PERSIST_STAMP) $(FREE_STAMP)
+NONE_STAMP    = build/hls_vadd_none/sol/impl/ip/component.xml
+OH_STAMPS     = $(IP_STAMP) $(NONE_STAMP)
 DRV           = build/hls_$(1)/sol/impl/misc/drivers/$(1)_v1_0/src
-OH_HOSTS      = host/start_overhead_v1 host/start_overhead_v2 host/start_overhead_v3
+OH_HOSTS      = host/start_overhead_v1 host/start_overhead_v2
 # CSV names follow the layout the host programs DETECT (link B 10ee:9f44 present -> _gen4x8x4), so compare reads
 # what run-v* just wrote even without PCIE=...; an explicit PCIE= on the command line wins
 RUN_PSFX      = $(if $(filter command line environment,$(origin PCIE)),$(PSFX),$(if $(shell grep -lx 0x9f44 /sys/bus/pci/devices/*/device 2>/dev/null),_gen4x8x4,))
-OH_CSVS       = $(foreach v,1 2 3,$(OUT)/start_overhead_cold_v$(v)$(RUN_PSFX).csv)
+OH_CSVS       = $(foreach v,1 2,$(OUT)/start_overhead_cold_v$(v)$(RUN_PSFX).csv)
 
 define HELP_TEXT
 Vivado flow: CPU write-combining pushes through BAR0 -> hub -> push windows 0/1 -> vadd_push.
@@ -52,10 +51,9 @@ Build (no root):
   make host-wc-latency  WC write -> FPGA latency program -> host/wc_latency
   make host-win-probe   per-window PAT type + WC push speed program -> host/win_probe
   make status           bitstream present? timing (WNS / WHS) of the last build
-  make csim             HLS C-simulation of vadd_push, vadd_persist and vadd_free              (~1 min)
-  make rtlsim-free      xsim RTL simulation of the exported vadd_free (HLS cosim does not support ap_ctrl_none
-                        with m_axi): src_push/tb/tb_free_rtl.sv                                (~1 min)
-  make rtlsim-persist   the same for vadd_persist (+ AXI-Lite control): src_push/tb/tb_persist_rtl.sv
+  make csim             HLS C-simulation of vadd_push and vadd_none                                (~1 min)
+  make rtlsim-none      xsim RTL simulation of the exported vadd_none (HLS cosim does not support ap_ctrl_none
+                        with m_axi): src_push/tb/tb_none_rtl.sv                                (~1 min)
   make rtlsim-push      the same for vadd_push (args + ap_start per call): src_push/tb/tb_push_rtl.sv
   make clean            remove the host binary, tool logs and .Xil scratch (keeps build/ and the bitstream)
   make cleanall         clean + remove build/ entirely, INCLUDING the bitstream (hours to rebuild);
@@ -65,7 +63,8 @@ Run on the card (asks for sudo; takes the card away from XRT until `make restore
   make program          load $(BITFILE) over JTAG + prepare the device   (hw/bringup.sh)
                         BAR0 not placed -> sudo reboot, then: make program BRINGUP_ARGS=--no-program
   make run              measure vadd_push -> $(CSV)
-  make win-probe        sudo: PAT memory type and cold / warm WC push speed of every push window
+  make win-probe        sudo: PAT memory type and cold / warm WC push speed of every push window (discard mode),
+                        then windows 0/1 (v1) and 2/3 (v2) in normal mode: push speed, kernel idle vs running
   make wc-latency       sudo: WC write -> FPGA latency (push window in discard mode) -> $(OUT)/wc_latency$(RUN_PSFX).csv
   make restore          give the card back to XRT   (hw/restore.sh)
 
@@ -81,14 +80,12 @@ Two Gen4 links (slot bifurcated x8/x4/x4 in the BIOS): add PCIE=gen4x8x4 to ever
   link A Gen4 x8 (10ee:9f48): in1, kernel control, results;  link B Gen4 x4 (10ee:9f44): in2.
   The host programs detect the layout from the devices present; CSVs get the suffix _gen4x8x4.
 
-Kernel-start overhead test (bitstream $(OH_BIT).bit = vadd_push on windows 0/1 + vadd_persist on windows 2/3
-+ vadd_free on windows 4/5):
-  version 1  host/start_overhead_v1: the host sets ap_start of vadd_push for every call
-  version 2  host/start_overhead_v2: vadd_persist is started once and waits for the host's WC-pushed data
-  version 3  host/start_overhead_v3: vadd_free is free-running (ap_ctrl_none): no control registers at all,
-             the output address comes in the job header
+Kernel-start overhead test (bitstream $(OH_BIT).bit = vadd_push on windows 0/1 + vadd_none on windows 2/3):
+  version 1  host/start_overhead_v1: the host writes out / size and sets ap_start of vadd_push for every call
+  version 2  host/start_overhead_v2: vadd_none = vadd_push with ap_ctrl_none (free-running, no control registers);
+             out / size come in a header line before the data
   make all-overhead       bitstream-overhead + host-overhead
-  make ip-overhead        HLS IPs of vadd_push, vadd_persist and vadd_free (src_push/vadd_{persist,free}.cpp)
+  make ip-overhead        HLS IPs of vadd_push and vadd_none (src_push/vadd_none.cpp)
   make bd-overhead        build + validate the overhead block design only                       (~5 min)
   make bitstream-overhead -> $(OH_BITFILE)    (hours)
   make host-overhead      -> $(OH_HOSTS)
@@ -96,17 +93,16 @@ Kernel-start overhead test (bitstream $(OH_BIT).bit = vadd_push on windows 0/1 +
   make program-overhead   sudo: load $(OH_BITFILE) (hw/bringup.sh, same checks as make program)
   make run-v1             sudo: version 1, cold calls -> $(OUT)/start_overhead_cold_v1$(RUN_PSFX).csv
   make run-v2             sudo: version 2, cold calls -> $(OUT)/start_overhead_cold_v2$(RUN_PSFX).csv
-  make run-v3             sudo: version 3, cold calls -> $(OUT)/start_overhead_cold_v3$(RUN_PSFX).csv
-  make compare            v1 vs v2 (vs v3, if its CSV exists) from the CSVs (host/compare_overhead.py)
-  make run-overhead       run-v1 + run-v2 + run-v3 + compare
+  make compare            v1 vs v2: start / call cost (host/compare_overhead.py)
+  make run-overhead       run-v1 + run-v2 + compare
   Session: make all-overhead && make program-overhead && make run-overhead && make restore
 endef
 export HELP_TEXT
 
 .DEFAULT_GOAL := help
 .PHONY: help all ip bd bitstream host wc-size host-wc-latency wc-latency host-win-probe win-probe clean-host clean cleanall status program run restore csim \
-        rtlsim-free rtlsim-persist rtlsim-push all-overhead ip-overhead bd-overhead bitstream-overhead host-overhead status-overhead program-overhead \
-        run-v1 run-v2 run-v3 compare run-overhead
+        rtlsim-none rtlsim-push all-overhead ip-overhead bd-overhead bitstream-overhead host-overhead status-overhead program-overhead \
+        run-v1 run-v2 compare run-overhead
 
 help:
 	@printf '%s\n' "$$HELP_TEXT"
@@ -149,17 +145,14 @@ csim:
 	mkdir -p build
 	HLS_CSIM_TB=src_push/tb/tb_push.cpp vitis_hls -f hls_ip.tcl > build/csim_vadd_push.log 2>&1 || true
 	@grep -E "CSIM (PASS|FAIL)" build/csim_vadd_push.log || { echo "vadd_push C-sim failed: build/csim_vadd_push.log"; exit 1; }
-	HLS_TOP=vadd_persist HLS_SRC=src_push/vadd_persist.cpp HLS_CSIM_TB=src_push/tb/tb_persist.cpp \
-	  vitis_hls -f hls_ip.tcl > build/csim_vadd_persist.log 2>&1 || true
-	@grep -E "CSIM (PASS|FAIL)" build/csim_vadd_persist.log || { echo "vadd_persist C-sim failed: build/csim_vadd_persist.log"; exit 1; }
-	HLS_TOP=vadd_free HLS_SRC=src_push/vadd_free.cpp HLS_CSIM_TB=src_push/tb/tb_free.cpp \
-	  vitis_hls -f hls_ip.tcl > build/csim_vadd_free.log 2>&1 || true
-	@grep -E "CSIM (PASS|FAIL)" build/csim_vadd_free.log || { echo "vadd_free C-sim failed: build/csim_vadd_free.log"; exit 1; }
-	@! grep -q "CSIM FAIL" build/csim_vadd_push.log build/csim_vadd_persist.log build/csim_vadd_free.log
+	HLS_TOP=vadd_none HLS_SRC=src_push/vadd_none.cpp HLS_CSIM_TB=src_push/tb/tb_none.cpp \
+	  vitis_hls -f hls_ip.tcl > build/csim_vadd_none.log 2>&1 || true
+	@grep -E "CSIM (PASS|FAIL)" build/csim_vadd_none.log || { echo "vadd_none C-sim failed: build/csim_vadd_none.log"; exit 1; }
+	@! grep -q "CSIM FAIL" build/csim_vadd_push.log build/csim_vadd_none.log
 
-# RTL simulation in xsim of the exported kernel RTL (Vitis HLS cosim refuses vadd_free: ap_ctrl_none + m_axi,
-# [COSIM 212-345]); vadd_persist and vadd_push get the same testbench for a direct comparison. xelab single-threaded (shared server).
-#   make rtlsim-free / rtlsim-persist / rtlsim-push   -> build/rtlsim_<kernel>/xsim.log
+# RTL simulation in xsim of the exported kernel RTL (Vitis HLS cosim refuses vadd_none: ap_ctrl_none + m_axi,
+# [COSIM 212-345]); vadd_push gets the same kind of testbench for a direct comparison. xelab single-threaded (shared server).
+#   make rtlsim-none / rtlsim-push   -> build/rtlsim_<kernel>/xsim.log
 define RTLSIM_RULE
 rtlsim-$(1): build/hls_vadd_$(1)/sol/impl/ip/component.xml src_push/tb/tb_$(1)_rtl.sv src_push/tb/rtl_tb_common.svh src_push/tb/rtl_tb_axil.svh
 	rm -rf build/rtlsim_vadd_$(1) && mkdir -p build/rtlsim_vadd_$(1)
@@ -168,20 +161,17 @@ rtlsim-$(1): build/hls_vadd_$(1)/sol/impl/ip/component.xml src_push/tb/tb_$(1)_r
 	  xvlog -sv -i ../../src_push/tb ../../src_push/tb/tb_$(1)_rtl.sv >> xvlog.log 2>&1 && \
 	  xelab --mt off -debug off -timescale 1ns/1ps tb_$(1)_rtl -s tb > xelab.log 2>&1 && xsim tb -R > xsim.log 2>&1 || \
 	  { echo "vadd_$(1) RTL sim failed to build / run: build/rtlsim_vadd_$(1)/*.log"; exit 1; }
-	@grep -E "STAT|job|phase|RTLSIM|wrong|timeout|drained" build/rtlsim_vadd_$(1)/xsim.log
+	@grep -E "call|job|phase|RTLSIM|wrong|timeout|drained" build/rtlsim_vadd_$(1)/xsim.log
 	@grep -q "^RTLSIM PASS" build/rtlsim_vadd_$(1)/xsim.log
 endef
-$(eval $(call RTLSIM_RULE,free))
-$(eval $(call RTLSIM_RULE,persist))
+$(eval $(call RTLSIM_RULE,none))
 $(eval $(call RTLSIM_RULE,push))
 
 all-overhead: bitstream-overhead host-overhead
 
 ip-overhead: $(OH_STAMPS)
-$(PERSIST_STAMP): hls_ip.tcl src_push/vadd_persist.cpp
-	mkdir -p build && HLS_TOP=vadd_persist HLS_SRC=src_push/vadd_persist.cpp vitis_hls -f hls_ip.tcl > build/hls_vadd_persist.log
-$(FREE_STAMP): hls_ip.tcl src_push/vadd_free.cpp
-	mkdir -p build && HLS_TOP=vadd_free HLS_SRC=src_push/vadd_free.cpp vitis_hls -f hls_ip.tcl > build/hls_vadd_free.log
+$(NONE_STAMP): hls_ip.tcl src_push/vadd_none.cpp
+	mkdir -p build && HLS_TOP=vadd_none HLS_SRC=src_push/vadd_none.cpp vitis_hls -f hls_ip.tcl > build/hls_vadd_none.log
 
 bd-overhead: $(OH_STAMPS)
 	WCBW_DESIGN=overhead WCBW_VIVADO_DIR=$(CURDIR)/build/vivado_bd_overhead$(PSFX) vivado -mode batch -nojournal \
@@ -195,9 +185,7 @@ bitstream-overhead: $(OH_STAMPS)
 host-overhead: $(OH_HOSTS)
 host/start_overhead_v1: host/start_overhead_v1.cpp host/overhead_common.h host/pcie_links.h $(IP_STAMP)
 	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $< -I$(call DRV,vadd_push)
-host/start_overhead_v2: host/start_overhead_v2.cpp host/overhead_common.h host/pcie_links.h $(PERSIST_STAMP)
-	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $< -I$(call DRV,vadd_persist)
-host/start_overhead_v3: host/start_overhead_v3.cpp host/overhead_common.h host/pcie_links.h
+host/start_overhead_v2: host/start_overhead_v2.cpp host/overhead_common.h host/pcie_links.h
 	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $<
 
 clean-host:
@@ -229,7 +217,7 @@ $(BITFILE):
 	@echo "ERROR: $(BITFILE) not found -- run: make bitstream"; exit 1
 
 run: host/wcbw_host
-	sudo host/wcbw_host
+	sudo host/wcbw_host $(if $(THREADS),--threads $(THREADS))
 
 win-probe: host/win_probe
 	sudo host/win_probe
@@ -251,12 +239,9 @@ run-v1: host/start_overhead_v1
 	sudo host/start_overhead_v1
 run-v2: host/start_overhead_v2
 	sudo host/start_overhead_v2
-run-v3: host/start_overhead_v3
-	sudo host/start_overhead_v3
 compare:
 	python3 host/compare_overhead.py $(OH_CSVS)
 run-overhead:
 	@$(MAKE) --no-print-directory run-v1
 	@$(MAKE) --no-print-directory run-v2
-	-@$(MAKE) --no-print-directory run-v3
 	@$(MAKE) --no-print-directory compare

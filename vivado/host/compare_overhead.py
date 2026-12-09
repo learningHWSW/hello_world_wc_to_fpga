@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the cold-call CSVs of start-overhead v1 / v2 / v3 per size."""
+"""Compare the cold-call CSVs of start-overhead v1 (vadd_push, args + ap_start) and v2 (vadd_none, ap_ctrl_none) per size."""
 import csv
 import sys
 
@@ -19,30 +19,21 @@ def label(b):
 
 
 def main():
-    paths = sys.argv[1:4] or [f"results/start_overhead_cold_v{v}.csv" for v in (1, 2, 3)]
-    runs = []
-    for p in paths:
-        try:
-            runs.append(load(p))
-        except OSError:
-            runs.append(None)
-            print(f"{p} not found: its columns are left out")
-    v1, v2, v3 = (runs + [None] * 3)[:3]
-    if v1 is None or v2 is None:
-        sys.exit("ERROR: need v1 and v2 (make run-v1 run-v2)")
+    paths = sys.argv[1:3] or ["results/start_overhead_cold_v1.csv", "results/start_overhead_cold_v2.csv"]
+    try:
+        v1, v2 = load(paths[0]), load(paths[1])
+    except OSError as e:
+        sys.exit(f"ERROR: {e.filename} not found (make run-v1 run-v2)")
     print("cold call, us")
-    hdr = f"{'buf size':>9} | {'v1 result':>9} {'v1 call':>8} {'v2 result':>9}" + (f" {'v3 result':>9}" if v3 else "") \
-        + f" | {'start cost':>10} {'call cost':>9}" + (f" {'v2 - v3':>8}" if v3 else "")
+    hdr = f"{'buf size':>9} | {'v1 push':>8} {'v1 result':>9} {'v1 call':>8} | {'v2 push':>8} {'v2 result':>9}" \
+        + f" | {'start':>7} {'call':>7}"
     print(hdr + "\n" + "-" * len(hdr))
     for b in sorted({b for (b, m) in v1 if m == "result"} & {b for (b, m) in v2 if m == "result"}):
         r1, c1, r2 = v1[(b, "result")], v1[(b, "call")], v2[(b, "result")]
-        line = f"{label(b):>9} | {r1:9.2f} {c1:8.2f} {r2:9.2f}"
-        if v3:
-            r3 = v3.get((b, "result"), float("nan"))
-            line += f" {r3:9.2f}"
-        line += f" | {r1 - r2:10.2f} {c1 - r2:9.2f}" + (f" {r2 - r3:8.2f}" if v3 else "")
-        print(line)
-    print("start cost = v1.result - v2.result (launching with args + ap_start); call cost = v1.call - v2.result")
+        print(f"{label(b):>9} | {v1[(b, 'push')]:8.2f} {r1:9.2f} {c1:8.2f} | {v2[(b, 'push')]:8.2f} {r2:9.2f}"
+              f" | {r1 - r2:7.2f} {c1 - r2:7.2f}")
+    print("start = v1.result - v2.result (writing out / size + ap_start instead of one header line)")
+    print("call  = v1.call - v2.result (start + ap_done read + ap_continue, before v1's next call)")
 
 
 if __name__ == "__main__":

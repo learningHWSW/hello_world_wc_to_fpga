@@ -5,22 +5,19 @@
 #
 # env WCBW_DESIGN: vadd_push (default) -> wcbw_vadd_push.bit, the design below.
 #                  overhead            -> wcbw_overhead.bit, the kernel-start overhead test: the same design PLUS
-#   vadd_persist (src_push/vadd_persist.cpp, started once, jobs announced in-band) on push windows 2 / 3:
-#   hub --> push window 2 --AXIS--> vadd_persist.in1,  push window 3 --AXIS--> vadd_persist.in2,
-#   vadd_persist.out --> sc_host (2nd slave) --> S_AXI_B,  vadd_persist s_axi_control at BAR2 +0x20000.
-#   PLUS vadd_free (src_push/vadd_free.cpp, ap_ctrl_none: free-running, no control interface at all) on push
-#   windows 4 / 5, its out --> sc_host (3rd slave); its output address arrives in-band, so nothing in BAR2.
-#   vadd_push (version 1: ap_start per call), vadd_persist (version 2) and vadd_free (version 3) then share every
-#   clock and path.
+#   vadd_none (src_push/vadd_none.cpp, version 2: vadd_push with ap_ctrl_none, free-running, no control interface;
+#   out / size arrive in a header line) on push windows 2 / 3:
+#   hub --> push window 2 --AXIS--> vadd_none.in1,  push window 3 --AXIS--> vadd_none.in2,
+#   vadd_none.out --> sc_host (2nd slave) --> S_AXI_B; nothing in BAR2.
+#   vadd_push (version 1: args + ap_start per call) and vadd_none (version 2) then share every clock and path.
 #
 # env WCBW_PCIE: gen3x16  (default) one Gen3 x16 link, as described below.
 #                gen4x8x4 the host bifurcates the slot x8 / x4 / x4 (BIOS); two Gen4 links, two XDMA bridges:
 #   link A  Gen4 x8  edge lanes 0-7  (GTY quads 227 / 226, PCIE4C_X1Y1), 10ee:9f48, 512-bit @ 250 MHz:
-#           BAR0 -> sc_bar -> hub   -> the in1 windows (0 = vadd_push.in1, 2 = vadd_persist.in1, 4 = vadd_free.in1)
+#           BAR0 -> sc_bar -> hub   -> the in1 windows (0 = vadd_push.in1, 2 = vadd_none.in1)
 #           BAR2 -> control (kernels, CMS);  S_AXI_B <- kernel results to host memory
 #   link B  Gen4 x4  edge lanes 8-11 (GTY quad 225, PCIE4C_X1Y0), 10ee:9f44, 256-bit @ 250 MHz:
-#           BAR0 -> sc_bar_b (clock + width conversion) -> hub_b -> the in2 windows (1 = vadd_push.in2, 3 = vadd_persist.in2,
-#           5 = vadd_free.in2)
+#           BAR0 -> sc_bar_b (clock + width conversion) -> hub_b -> the in2 windows (1 = vadd_push.in2, 3 = vadd_none.in2)
 #   Window p keeps its offset p * 2 MB, in the BAR0 of the link that carries it. Each link has its own hub, so a full
 #   window holds back only its own link. Bitstream name gets the suffix _gen4x8x4.
 #
@@ -64,7 +61,7 @@ set HOSTB 0x0000100000000000            ;# S_AXI_B window base (host memory)
 
 create_project -force wcbw $build -part $part
 set repos [list $top/build/hls_vadd_push/sol/impl/ip]
-if {$OH} { lappend repos $top/build/hls_vadd_persist/sol/impl/ip $top/build/hls_vadd_free/sol/impl/ip }
+if {$OH} { lappend repos $top/build/hls_vadd_none/sol/impl/ip }
 set_property ip_repo_paths $repos [current_project]
 update_ip_catalog
 add_files -norecurse [list $top/rtl/pir_push_window.v $top/rtl/pir_push_window_bd.v $top/rtl/pir_bypass_hub.v]
@@ -233,15 +230,13 @@ connect_bd_net [get_bd_ports satellite_gpio] [pin cms/satellite_gpio]
 create_bd_cell -type ip -vlnv wcbw.org:hls:vadd_push:1.0 vadd_push_0
 connect_bd_net $CLK_K [pin vadd_push_0/ap_clk]
 connect_bd_net $RST_K [pin vadd_push_0/ap_rst_n]
-if {$OH} {
-    create_bd_cell -type ip -vlnv wcbw.org:hls:vadd_persist:1.0 vadd_persist_0
-    connect_bd_net $CLK_K [pin vadd_persist_0/ap_clk]
-    connect_bd_net $RST_K [pin vadd_persist_0/ap_rst_n]
-    # ap_ctrl_none: clock + reset only; it starts running when ap_rst_n is released
-    create_bd_cell -type ip -vlnv wcbw.org:hls:vadd_free:1.0 vadd_free_0
-    connect_bd_net $CLK_K [pin vadd_free_0/ap_clk]
-    connect_bd_net $RST_K [pin vadd_free_0/ap_rst_n]
+if {$OH} {   # ap_ctrl_none: clock + reset only; it starts running when ap_rst_n is released
+    create_bd_cell -type ip -vlnv wcbw.org:hls:vadd_none:1.0 vadd_none_0
+    connect_bd_net $CLK_K [pin vadd_none_0/ap_clk]
+    connect_bd_net $RST_K [pin vadd_none_0/ap_rst_n]
 }
+# the kernels this bitstream has (published with it, like the push windows: the host never touches a missing one)
+set KERNELS [expr {$OH ? {vadd_push vadd_none} : {vadd_push}}]
 
 # SmartConnect helper: name, #SI, #MI, list of extra clocks; aclk / aresetn = XDMA xdma (link A unless given)
 proc sc {name nsi nmi {extra {}} {xdma xdma_0} {rst rst_x}} {
@@ -274,17 +269,16 @@ if {$G4} {   # link B: its own clock / reset domain, its own hub (in2 windows); 
     connect_bd_intf_net [ipin sc_bar_b/M00_AXI] [ipin hub_b/s_axi]
 }
 
-sc sc_ctrl 1 [expr {$OH ? 3 : 2}] [list $CLK_K [pin clkgen/clk_50]]
+sc sc_ctrl 1 2 [list $CLK_K [pin clkgen/clk_50]]
 connect_bd_intf_net [ipin sc_bar/M01_AXI] [ipin sc_ctrl/S00_AXI]
 connect_bd_intf_net [ipin sc_ctrl/M00_AXI] [ipin vadd_push_0/s_axi_control]
 connect_bd_intf_net [ipin sc_ctrl/M01_AXI] [ipin cms/s_axi_ctrl]
-if {$OH} { connect_bd_intf_net [ipin sc_ctrl/M02_AXI] [ipin vadd_persist_0/s_axi_control] }
 
 # push windows (spilling off: SPILL_LOG resets to 0 -> on-chip only, backpressure to the CPU when full)
 # {window, kernel input, hub}: with two links the in2 windows hang off link B's hub
 set HUB2 [expr {$G4 ? "hub_b" : "hub"}]
 set WINS [list 0 vadd_push_0/in1 hub  1 vadd_push_0/in2 $HUB2]
-if {$OH} { lappend WINS 2 vadd_persist_0/in1 hub  3 vadd_persist_0/in2 $HUB2  4 vadd_free_0/in1 hub  5 vadd_free_0/in2 $HUB2 }
+if {$OH} { lappend WINS 2 vadd_none_0/in1 hub  3 vadd_none_0/in2 $HUB2 }
 foreach {p dst h} $WINS {
     set w ppw_$p
     create_bd_cell -type module -reference pir_push_window_bd $w
@@ -305,13 +299,11 @@ foreach {p dst h} $WINS {
     }
 }
 
-# host memory side: vadd_push.out -> S_AXI_B (the SmartConnect crosses kernel clock -> XDMA clock)
-sc sc_host [expr {$OH ? 3 : 1}] 1 [list $CLK_K]
+# host memory side: vadd_push.out -> S_AXI_B (the SmartConnect crosses kernel clock -> XDMA clock);
+# overhead design: also vadd_none.out
+sc sc_host [expr {$OH ? 2 : 1}] 1 [list $CLK_K]
 connect_bd_intf_net [ipin vadd_push_0/m_axi_gmem2] [ipin sc_host/S00_AXI]
-if {$OH} {
-    connect_bd_intf_net [ipin vadd_persist_0/m_axi_gmem2] [ipin sc_host/S01_AXI]
-    connect_bd_intf_net [ipin vadd_free_0/m_axi_gmem2] [ipin sc_host/S02_AXI]
-}
+if {$OH} { connect_bd_intf_net [ipin vadd_none_0/m_axi_gmem2] [ipin sc_host/S01_AXI] }
 connect_bd_intf_net [ipin sc_host/M00_AXI] [ipin xdma_0/S_AXI_B]
 
 # ------------------------------------------------------------------ address map
@@ -323,10 +315,6 @@ if {$G4} {
 }
 assign_bd_address -target_address_space $M_AXI_B [get_bd_addr_segs vadd_push_0/s_axi_control/*] \
     -offset [expr {$KBASE + 0x30000}] -range 64K
-if {$OH} {
-    assign_bd_address -target_address_space $M_AXI_B [get_bd_addr_segs vadd_persist_0/s_axi_control/*] \
-        -offset [expr {$KBASE + 0x20000}] -range 64K
-}
 assign_bd_address -target_address_space $M_AXI_B [get_bd_addr_segs cms/s_axi_ctrl/*] -offset [expr {$KBASE + 0x40000}] -range 256K
 # hub -> windows: each window sees its own 2 MB (only addr[20:0] is decoded inside the window)
 foreach {p dst h} $WINS {
@@ -335,11 +323,8 @@ foreach {p dst h} $WINS {
 }
 assign_bd_address -target_address_space [get_bd_addr_spaces vadd_push_0/Data_m_axi_gmem2] \
     [get_bd_addr_segs xdma_0/S_AXI_B/*] -offset $HOSTB -range 1T
-if {$OH} {
-    assign_bd_address -target_address_space [get_bd_addr_spaces vadd_persist_0/Data_m_axi_gmem2] \
-        [get_bd_addr_segs xdma_0/S_AXI_B/*] -offset $HOSTB -range 1T
-    # vadd_free: offset=off, the in-band address is the bus address (HOSTB + host physical address)
-    assign_bd_address -target_address_space [get_bd_addr_spaces vadd_free_0/Data_m_axi_gmem2] \
+if {$OH} {   # vadd_none: offset=off, the header's address is the bus address (HOSTB + host physical address)
+    assign_bd_address -target_address_space [get_bd_addr_spaces vadd_none_0/Data_m_axi_gmem2] \
         [get_bd_addr_segs xdma_0/S_AXI_B/*] -offset $HOSTB -range 1T
 }
 
@@ -388,5 +373,8 @@ if {$mode eq "bitstream"} {
     set wf [open $top/build/bitstreams/$bitname.windows w]
     puts $wf [join [lsort -integer $ws] " "]
     close $wf
+    set kf [open $top/build/bitstreams/$bitname.kernels w]
+    puts $kf [join $KERNELS " "]
+    close $kf
     puts "BITSTREAM_OK: $top/build/bitstreams/$bitname.bit"
 }

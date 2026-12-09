@@ -1,4 +1,4 @@
-// Shared host code of start-overhead v1 / v2 / v3: BAR + window access, host memory, options, timing, CSV.
+// Shared host code of start-overhead v1 / v2: BAR + window access, host memory, options, timing, CSV.
 #pragma once
 #include <algorithm>
 #include <cerrno>
@@ -37,10 +37,9 @@ namespace oh {
 using clk = std::chrono::steady_clock;
 
 static const uint64_t HOSTB = 0x0000100000000000ull;   // S_AXI_B window base (bd: HOSTB)
-static const uint64_t K_PERSIST = 0x20000;              // vadd_persist control in BAR2 (overhead design only)
-static const uint64_t K_PUSH = 0x30000;                 // vadd_push control in BAR2
+static const uint64_t K_PUSH = 0x30000;                 // vadd_push control in BAR2 (vadd_none has no registers)
 static const size_t HUGE = 1ull << 30;
-static const int NWIN = 8;                              // hub windows (0/1 = vadd_push, 2/3 = vadd_persist, 4/5 = vadd_free)
+static const int NWIN = 8;                              // hub windows (0/1 = vadd_push, 2/3 = vadd_none)
 static const uint64_t WIN_LINES = 16384, WIN_REG = 0x101000;   // window p's base: links::Links::window_base
 static const uint64_t R_CTRL = 0x00, R_SPILL_LOG = 0x10, R_LINES_IN = 0x40, R_LINES_OUT = 0x48, R_ERRORS = 0x60;
 static const uint32_t SENTINEL = 0xDEADBEEFu;           // never a result: in1 + in2 = 4 i + 7 for i < 2^26
@@ -213,6 +212,7 @@ struct Card {
     uint64_t hphys = 0;
     uint32_t *src1 = nullptr, *src2 = nullptr, *out = nullptr, *ref = nullptr;
     uint64_t out_axi = 0;   // kernel (AXI) address of out: S_AXI_B window + physical address
+    uint64_t axi(const void* p) const { return HOSTB + hphys + (uint64_t)(static_cast<const uint8_t*>(p) - H); }   // any host buffer
     Kernel kernel(uint64_t off) { return Kernel{bar2 + off}; }
 };
 
@@ -271,20 +271,29 @@ inline std::vector<int> loaded_windows() {
     for (int p; f >> p;) v.push_back(p);
     return v;
 }
+// kernels of the loaded bitstream (bringup.sh publishes build/bitstreams/<bit>.kernels): never touch a missing one,
+// its BAR2 slot has nothing behind it
+inline void require_kernel(const std::string& name) {
+    std::ifstream f("/run/wcbw_kernels");
+    if (!f) die("/run/wcbw_kernels missing: the loaded bitstream predates the kernel list, so it has no " + name +
+                " (make all-overhead, then make program-overhead)");
+    for (std::string k; f >> k;)
+        if (k == name) return;
+    die(name + " is not in the loaded bitstream (make all-overhead, then make program-overhead)");
+}
 inline void require_windows(Card&, std::initializer_list<int> ps, const char* kernel) {
     std::vector<int> have = loaded_windows();
     for (int p : ps)
         if (std::find(have.begin(), have.end(), p) == have.end())
             die("push window " + std::to_string(p) + " is not in the loaded bitstream, so it has no " + kernel +
-                " (Gen3 x16 wcbw_overhead.bit built before v3 has v1 / v2 only; for v3: make all-overhead, or "
-                "PCIE=gen4x8x4)");
+                " (make all-overhead, then make program-overhead)");
 }
 // untimed preparation before every call: out = sentinel, then all stores done
 inline void prepare_call(Card& c, size_t bytes) {
     std::fill(c.out, c.out + std::max<size_t>(bytes / 4, 1), SENTINEL);
     _mm_mfence();
 }
-// timed: push in1 / in2 into windows w1 / w2, interleaved in CHUNK pieces (the kernel consumes them in lockstep)
+// timed: push in1 / in2 into windows w1 / w2, interleaved in CHUNK pieces (v1 and v2 take them in lockstep)
 inline void push_inputs(Card& c, int w1, int w2, size_t bytes) {
     for (size_t off = 0; off < bytes; off += CHUNK) {
         size_t n = std::min(CHUNK, bytes - off);
@@ -396,9 +405,28 @@ struct Csv {
         f << CSV_HEADER;
     }
 };
-// ------------------------------------------------------------------ cold runs (start-overhead v1 / v2 / v3)
+// ------------------------------------------------------------------ v2: a job left half-done by a killed run
+// vadd_none (v2) has no registers and no reset the host can reach. A process that dies after a header but before
+// its job ends leaves the kernel waiting for the rest; the next header would then be taken as data, and that old job's
+// results written to the old job's address, in a hugepage the dead process no longer owns. So a marker in /run is
+// set while a job is in flight; while it is there, nothing is sent. Loading a bitstream (bringup.sh) resets the
+// kernel and removes the marker.
+static const char* V2_BUSY = "/run/wcbw_v2_busy";
+inline void v2_require_idle() {   // before anything touches the card
+    if (access(V2_BUSY, F_OK) == 0)
+        die(std::string(V2_BUSY) + " is set: an earlier run stopped in the middle of a vadd_none job, so the kernel may "
+            "still wait for its data (ap_ctrl_none: no reset from the host). Reload: make program-overhead");
+}
+inline void v2_begin() {          // untimed, right before the header
+    int fd = open(V2_BUSY, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (fd < 0) die("cannot create " + std::string(V2_BUSY));
+    close(fd);
+}
+inline void v2_end() { unlink(V2_BUSY); }   // the job's last result is in: the kernel waits for the next header
+
+// ------------------------------------------------------------------ cold runs (start-overhead v1 / v2)
 // Only the first call of a process is cold, so each measured call runs in a fresh process: the program runs itself
-// again with "--cold-child <bytes>" (or -1: a check only), once per size, and collects the results.
+// again with "--cold-child <bytes>", once per size, and collects the results.
 
 // -2 in the parent (no arguments), else the child's argument
 inline long cold_role(int argc, char** argv) {
@@ -406,16 +434,15 @@ inline long cold_role(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--cold-child") return std::stol(argv[2]);
     die(std::string(argv[0]) + " takes no arguments (settings are fixed in the source)");
 }
-// child: hand the CSV name suffix, a counter and this run's metrics to the parent (fd 3)
-inline void send_cold(const Card& c, uint64_t count, std::initializer_list<double> v) {
+// child: hand the CSV name suffix and this run's metrics to the parent (fd 3)
+inline void send_cold(const Card& c, std::initializer_list<double> v) {
     std::string sfx = c.L.suffix() + (c.is_wc ? "" : "_NOT_WC");
-    dprintf(3, "%s %llu", sfx.empty() ? "-" : sfx.c_str(), (unsigned long long)count);
+    dprintf(3, "%s", sfx.empty() ? "-" : sfx.c_str());
     for (double x : v) dprintf(3, " %.4f", x);
     dprintf(3, "\n");
 }
 struct ColdResult {
     std::string suffix;
-    uint64_t count = 0;
     std::vector<double> v;
 };
 // parent: run this program as a fresh child process (stdout silenced, stderr kept); die if it fails
@@ -440,28 +467,20 @@ inline ColdResult run_child(char** argv, long arg) {
     int st = 0;
     waitpid(pid, &st, 0);
     if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || out.empty())
-        die("cold run (" + (arg < 0 ? std::string("check") : size_label(arg)) + ") failed, see the message above");
+        die("cold run (" + size_label(arg) + ") failed, see the message above");
     std::istringstream is(out);
     ColdResult r;
-    is >> r.suffix >> r.count;
+    is >> r.suffix;
     if (r.suffix == "-") r.suffix.clear();
     for (double x; is >> x;) r.v.push_back(x);
     return r;
 }
 // parent: one cold call per size -> results/start_overhead_cold_<version>.csv (one row per size, one column per
-// metric). check_first: one check child before them (v3). count_step > 0: the counter each run reports must grow by
-// exactly that from run to run (v3: job count).
-inline int run_cold(char** argv, const char* version, const std::vector<const char*>& metrics, bool check_first,
-                    uint64_t count_step) {
+// metric).
+inline int run_cold(char** argv, const char* version, const std::vector<const char*>& metrics) {
     stop_on_signals();   // Ctrl-C: the running child finishes its call, then the parent stops
     std::cout << std::fixed << std::setprecision(2);
     std::cout << "==== start-overhead " << version << ": one cold call per size (first call of a fresh process), us ====\n";
-    uint64_t prev = 0;
-    bool have_prev = false;
-    if (check_first) {
-        prev = run_child(argv, -1).count;
-        have_prev = true;
-    }
     std::ofstream csv;
     std::string path;
     std::cout << std::setw(9) << "buf size";
@@ -474,10 +493,6 @@ inline int run_cold(char** argv, const char* version, const std::vector<const ch
         }
         ColdResult res = run_child(argv, (long)bytes);
         if (res.v.size() != metrics.size()) die("cold run: expected " + std::to_string(metrics.size()) + " values");
-        if (count_step && have_prev && res.count != prev + count_step)
-            die("job counter " + std::to_string(res.count) + ", expected " + std::to_string(prev + count_step));
-        prev = res.count;
-        have_prev = true;
         if (!csv.is_open()) {
             if (mkdir(OUTDIR.c_str(), 0755) != 0 && errno != EEXIST) die("cannot create " + OUTDIR);
             path = OUTDIR + "/start_overhead_cold_" + version + res.suffix + ".csv";

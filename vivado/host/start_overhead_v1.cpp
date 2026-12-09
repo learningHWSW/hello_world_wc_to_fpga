@@ -6,7 +6,7 @@ using namespace oh;
 
 int main(int argc, char** argv) {
     long arg = cold_role(argc, argv);
-    if (arg == -2) return run_cold(argv, "v1", {"start", "push", "result", "done", "call"}, false, 0);
+    if (arg == -2) return run_cold(argv, "v1", {"start", "push", "result", "done", "call"});
 
     // ---- child: one cold call of `arg` bytes per buffer
     stop_on_signals();
@@ -42,6 +42,6 @@ int main(int argc, char** argv) {
     Checker check;
     check(c, bytes, 0);
     if (check.bad || !c.win.check({W1, W2})) return 1;
-    send_cold(c, 0, {us_between(t0, ts), us_between(t0, tp), us_between(t0, tr), us_between(t0, td), us_between(t0, te)});
+    send_cold(c, {us_between(t0, ts), us_between(t0, tp), us_between(t0, tr), us_between(t0, td), us_between(t0, te)});
     return 0;
 }

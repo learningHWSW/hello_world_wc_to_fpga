@@ -122,7 +122,7 @@ if [ "$DRY" = 0 ]; then
     fi
 fi
 
-echo "== 7. PAT entries over BAR0 (before the test maps it: should be none, or write-combining)"
+echo "== 6. PAT entries over BAR0 (before the test maps it: should be none, or write-combining)"
 if [ "$DRY" = 0 ]; then
     start=$(awk 'NR==1 {printf "%016x", strtonum($1)}' $S/resource)
     ent="$(grep -i "0x$start-" /sys/kernel/debug/x86/pat_memtype_list || true)"
@@ -132,7 +132,7 @@ if [ "$DRY" = 0 ]; then
     fi
 fi
 
-echo "== 8. link"
+echo "== 7. link"
 if [ "$DRY" = 0 ]; then
     got="$(cat $S/current_link_speed | awk '{print $1}') GT/s x$(cat $S/current_link_width)"
     echo "   $got (built for $WANT)"
@@ -142,7 +142,7 @@ fi
 done
 
 echo
-echo "== 6. 1 GB hugepage"
+echo "== 8. 1 GB hugepage"
 H=/sys/kernel/mm/hugepages/hugepages-1048576kB
 if [ "$DRY" = 0 ]; then
     if [ "$(cat $H/free_hugepages)" -lt 1 ]; then
@@ -152,7 +152,7 @@ if [ "$DRY" = 0 ]; then
     [ "$(cat $H/free_hugepages)" -ge 1 ] || die "no free 1 GB hugepage (memory fragmented: reboot, keep hugepages=4 on the cmdline)"
 fi
 echo
-echo "== 7. push windows of this bitstream -> /run/wcbw_windows (the host programs touch no other window)"
+echo "== 9. push windows and kernels of this bitstream -> /run/wcbw_windows, /run/wcbw_kernels (the host programs touch no others)"
 W="${BIT%.bit}.windows"
 if [ -f "$W" ]; then
     run sh -c "cp '$W' /run/wcbw_windows"
@@ -161,5 +161,14 @@ else
     run rm -f /run/wcbw_windows
     echo "   WARNING: $W not found (bitstream built before the list existed): host programs will refuse to run"
 fi
+K="${BIT%.bit}.kernels"   # kernels of this bitstream -> /run/wcbw_kernels (v2 touches vadd_none only if listed)
+if [ -f "$K" ]; then
+    run sh -c "cp '$K' /run/wcbw_kernels"
+    echo "   kernels: $(cat "$K")"
+else
+    run rm -f /run/wcbw_kernels
+    echo "   (no $K: bitstream built before the kernel list; start_overhead_v2 will refuse to run)"
+fi
+run rm -f /run/wcbw_v2_busy   # the kernels were just reset: no vadd_none job is half done
 echo "READY: sudo $top/host/wcbw_host -o <results dir>        (or: make run [PCIE=gen4x8x4])"
 echo "       give the card back afterwards: sudo env PATH=\$PATH $here/restore.sh"
