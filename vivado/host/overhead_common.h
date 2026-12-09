@@ -192,7 +192,8 @@ inline bool wait_result(const volatile uint32_t* p, double timeout_us) {
 
 // ------------------------------------------------------------------ fixed settings (no command-line options)
 static const size_t KiB = 1024, MiB = 1024 * 1024;
-inline const std::vector<size_t> SIZES = {64, 256, 1 * KiB, 4 * KiB, 16 * KiB, 64 * KiB, 256 * KiB, 1 * MiB};
+// bytes per input buffer (in1, in2 each): the tables show in1 + in2, 128 B .. 2 MiB
+inline const std::vector<size_t> SIZES = {64, 256, 1 * KiB, 2 * KiB, 4 * KiB, 16 * KiB, 64 * KiB, 256 * KiB, 1 * MiB};
 static const int ITERS = 1000;               // warm calls per size, after the first call
 static const size_t CHUNK = 4096;            // in1 / in2 interleave
 static const std::string OUTDIR = "results";
