@@ -381,5 +381,12 @@ if {$mode eq "bitstream"} {
     set bits [glob $build/wcbw.runs/impl_1/*.bit]
     file mkdir $top/build/bitstreams
     file copy -force [lindex $bits 0] $top/build/bitstreams/$bitname.bit
+    # the push windows this bitstream has: bringup.sh publishes them, the host programs never touch any other
+    # (the hub's unconnected ports never answer: one access to them wedges every BAR0 access until a reload)
+    set ws {}
+    foreach {p dst h} $WINS { lappend ws $p }
+    set wf [open $top/build/bitstreams/$bitname.windows w]
+    puts $wf [join [lsort -integer $ws] " "]
+    close $wf
     puts "BITSTREAM_OK: $top/build/bitstreams/$bitname.bit"
 }

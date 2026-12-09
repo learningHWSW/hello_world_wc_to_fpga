@@ -37,6 +37,7 @@ if [ "$RESCAN_ONLY" = 0 ]; then
     command -v vivado >/dev/null || die "vivado not on PATH (source settings64.sh)"
 
     echo "== 1. release the wcbw design"
+    run rm -f /run/wcbw_windows                   # its push-window list is no longer valid
     [ -d /sys/module/xdma ] && run rmmod xdma     # loaded? (no lsmod | grep -q: pipefail + SIGPIPE made that check fail)
     found=0
     for f in /sys/bus/pci/devices/*; do

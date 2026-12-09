@@ -262,12 +262,22 @@ inline Card open_card(size_t max_bytes) {   // max_bytes: largest buffer to fill
     return c;
 }
 
-// die if a push window does not answer (its registers read all ones): the loaded bitstream does not have it
-inline void require_windows(Card& c, std::initializer_list<int> ps, const char* kernel) {
+// push windows of the loaded bitstream, as bringup.sh published them. Never probe the card for this: a window the
+// bitstream does not have never answers, and one access to it wedges every BAR0 access until a reload.
+inline std::vector<int> loaded_windows() {
+    std::ifstream f("/run/wcbw_windows");
+    if (!f) die("/run/wcbw_windows missing: unknown which bitstream is loaded (make program / make program-overhead)");
+    std::vector<int> v;
+    for (int p; f >> p;) v.push_back(p);
+    return v;
+}
+inline void require_windows(Card&, std::initializer_list<int> ps, const char* kernel) {
+    std::vector<int> have = loaded_windows();
     for (int p : ps)
-        if (c.win.r64(p, R_ERRORS) == ~0ull)
+        if (std::find(have.begin(), have.end(), p) == have.end())
             die("push window " + std::to_string(p) + " is not in the loaded bitstream, so it has no " + kernel +
-                " (Gen3 x16 wcbw_overhead.bit has v1 / v2 only; for v3: make all-overhead, or PCIE=gen4x8x4)");
+                " (Gen3 x16 wcbw_overhead.bit built before v3 has v1 / v2 only; for v3: make all-overhead, or "
+                "PCIE=gen4x8x4)");
 }
 // untimed preparation before every call: out = sentinel, then all stores done
 inline void prepare_call(Card& c, size_t bytes) {

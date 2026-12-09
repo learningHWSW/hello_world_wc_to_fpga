@@ -50,6 +50,7 @@ Build (no root):
   make host             host program -> host/wcbw_host
   make wc-size          measure the CPU's write-combining buffers (no card, no root)
   make host-wc-latency  WC write -> FPGA latency program -> host/wc_latency
+  make host-win-probe   per-window PAT type + WC push speed program -> host/win_probe
   make status           bitstream present? timing (WNS / WHS) of the last build
   make csim             HLS C-simulation of vadd_push, vadd_persist and vadd_free              (~1 min)
   make rtlsim-free      xsim RTL simulation of the exported vadd_free (HLS cosim does not support ap_ctrl_none
@@ -64,6 +65,7 @@ Run on the card (asks for sudo; takes the card away from XRT until `make restore
   make program          load $(BITFILE) over JTAG + prepare the device   (hw/bringup.sh)
                         BAR0 not placed -> sudo reboot, then: make program BRINGUP_ARGS=--no-program
   make run              measure vadd_push -> $(CSV)
+  make win-probe        sudo: PAT memory type and cold / warm WC push speed of every push window
   make wc-latency       sudo: WC write -> FPGA latency (push window in discard mode) -> $(OUT)/wc_latency$(RUN_PSFX).csv
   make restore          give the card back to XRT   (hw/restore.sh)
 
@@ -102,7 +104,7 @@ endef
 export HELP_TEXT
 
 .DEFAULT_GOAL := help
-.PHONY: help all ip bd bitstream host wc-size host-wc-latency wc-latency clean-host clean cleanall status program run restore csim \
+.PHONY: help all ip bd bitstream host wc-size host-wc-latency wc-latency host-win-probe win-probe clean-host clean cleanall status program run restore csim \
         rtlsim-free rtlsim-persist rtlsim-push all-overhead ip-overhead bd-overhead bitstream-overhead host-overhead status-overhead program-overhead \
         run-v1 run-v2 run-v3 compare run-overhead
 
@@ -132,6 +134,10 @@ host/wcbw_host: host/wcbw_host.cpp host/pcie_links.h $(IP_STAMP)
 wc-size: host/wc_size
 	host/wc_size
 host/wc_size: host/wc_size.cpp
+	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $<
+
+host-win-probe: host/win_probe
+host/win_probe: host/win_probe.cpp host/overhead_common.h host/pcie_links.h
 	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $<
 
 host-wc-latency: host/wc_latency
@@ -195,7 +201,7 @@ host/start_overhead_v3: host/start_overhead_v3.cpp host/overhead_common.h host/p
 	g++ -std=c++17 -O2 -Wall -Wextra -o $@ $<
 
 clean-host:
-	rm -f host/wcbw_host host/wc_size host/wc_latency $(OH_HOSTS)
+	rm -f host/wcbw_host host/wc_size host/wc_latency host/win_probe $(OH_HOSTS)
 
 clean: clean-host
 	rm -rf .Xil
@@ -225,6 +231,9 @@ $(BITFILE):
 run: host/wcbw_host
 	sudo host/wcbw_host
 
+win-probe: host/win_probe
+	sudo host/win_probe
+
 wc-latency: host/wc_latency
 	sudo host/wc_latency
 
@@ -246,5 +255,8 @@ run-v3: host/start_overhead_v3
 	sudo host/start_overhead_v3
 compare:
 	python3 host/compare_overhead.py $(OH_CSVS)
-run-overhead: run-v1 run-v2 run-v3
+run-overhead:
+	@$(MAKE) --no-print-directory run-v1
+	@$(MAKE) --no-print-directory run-v2
+	-@$(MAKE) --no-print-directory run-v3
 	@$(MAKE) --no-print-directory compare

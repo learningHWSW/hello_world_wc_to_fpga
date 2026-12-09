@@ -151,5 +151,15 @@ if [ "$DRY" = 0 ]; then
     echo "   1 GB hugepages: total $(cat $H/nr_hugepages) free $(cat $H/free_hugepages)"
     [ "$(cat $H/free_hugepages)" -ge 1 ] || die "no free 1 GB hugepage (memory fragmented: reboot, keep hugepages=4 on the cmdline)"
 fi
+echo
+echo "== 7. push windows of this bitstream -> /run/wcbw_windows (the host programs touch no other window)"
+W="${BIT%.bit}.windows"
+if [ -f "$W" ]; then
+    run sh -c "cp '$W' /run/wcbw_windows"
+    echo "   windows: $(cat "$W")"
+else
+    run rm -f /run/wcbw_windows
+    echo "   WARNING: $W not found (bitstream built before the list existed): host programs will refuse to run"
+fi
 echo "READY: sudo $top/host/wcbw_host -o <results dir>        (or: make run [PCIE=gen4x8x4])"
 echo "       give the card back afterwards: sudo env PATH=\$PATH $here/restore.sh"
