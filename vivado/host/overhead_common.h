@@ -483,7 +483,7 @@ inline int run_cold(char** argv, const char* version, const std::vector<const ch
     std::cout << "==== start-overhead " << version << ": one cold call per size (first call of a fresh process), us ====\n";
     std::ofstream csv;
     std::string path;
-    std::cout << std::setw(10) << "input size";
+    std::cout << std::setw(10) << "input size";   // in1 + in2: twice the bytes per buffer
     for (const char* m : metrics) std::cout << std::setw(10) << m;
     std::cout << "\n";
     for (size_t bytes : SIZES) {
@@ -502,7 +502,7 @@ inline int run_cold(char** argv, const char* version, const std::vector<const ch
             for (const char* m : metrics) csv << "," << m << "_us";
             csv << "\n";
         }
-        std::cout << std::setw(10) << size_label(bytes);
+        std::cout << std::setw(10) << size_label(2 * bytes);
         csv << std::fixed << std::setprecision(3) << version << "," << bytes;
         for (double x : res.v) {
             std::cout << std::setw(10) << x;

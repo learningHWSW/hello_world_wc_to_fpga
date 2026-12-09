@@ -320,7 +320,7 @@ int main(int argc, char** argv) {
         double bw_peak = total / (s.min * 1e3);
         double wc_bw = 2.0 * bytes / (sw.median * 1e3), wc_peak = 2.0 * bytes / (sw.min * 1e3);
         double kr_bw = 1.0 * bytes / (sk.median * 1e3), kr_peak = 1.0 * bytes / (sk.min * 1e3);
-        std::cout << std::setw(12) << size_label(bytes) << std::setw(14) << (size_t)total << std::setw(13) << s.median
+        std::cout << std::setw(12) << size_label(2 * bytes) << std::setw(14) << (size_t)total << std::setw(13) << s.median
                   << std::setw(13) << s.min << std::setw(12) << bw_tot << std::setw(11) << bw_rd << std::setw(11)
                   << bw_wr << std::setw(12) << bw_eff << std::setw(12) << bw_peak << std::setw(12) << sw.median
                   << std::setw(12) << wc_bw << std::setw(13) << sk.median << "\n";

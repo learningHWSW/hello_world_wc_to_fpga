@@ -36,10 +36,10 @@ make restore      # sudo: card back to XRT
 take no options: their settings are fixed in the source, and CSVs go to `results/`.
 
 ## Bandwidth (`wcbw_host`)
-Sizes 4 KiB … 256 MiB per buffer, 20 timed runs each. CSV rows: `vadd` (whole round trip),
+Input sizes 8 KiB … 512 MiB (in1 + in2; 4 KiB … 256 MiB each), 20 timed runs each. CSV rows: `vadd` (whole round trip),
 `vadd_wc` (CPU push only), `vadd_krnl` (push end .. `ap_done`).
 
-At 256 MiB: **5.25 GB/s** host→FPGA, 7.87 GB/s round trip. The limit is the PCIe block's posted-write credits,
+At 512 MiB of input (256 MiB each): **5.25 GB/s** host→FPGA, 7.87 GB/s round trip. The limit is the PCIe block's posted-write credits,
 not the CPU or the FPGA logic.
 
 ## Kernel-start overhead (two versions)
@@ -56,7 +56,7 @@ v2 can't keep `out` / `size` in registers: a free-running dataflow kernel reads 
 4 future runs, so a run could not be given its own size and address. The header line carries them with the data.
 
 **Cold calls only.** Only the first call of a process is cold, so each measured call runs in its own fresh
-process: one call per size (64 B … 1 MiB), checked, one number per metric. Metrics are µs from the start of the
+process: one call per input size (128 B … 2 MiB: in1 + in2, 64 B … 1 MiB each), checked, one number per metric. Metrics are µs from the start of the
 call: `push`, `result`; v1 also has `start`, `done`, `call`. CSVs: `results/start_overhead_cold_v{1,2}.csv`, one row
 per size. The compare table shows `start` = v1 result − v2 result and `call` = v1 call − v2 result.
 ```

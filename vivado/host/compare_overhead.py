@@ -30,8 +30,9 @@ def main():
     print(hdr + "\n" + "-" * len(hdr))
     for b in sorted({b for (b, m) in v1 if m == "result"} & {b for (b, m) in v2 if m == "result"}):
         r1, c1, r2 = v1[(b, "result")], v1[(b, "call")], v2[(b, "result")]
-        print(f"{label(b):>10} | {v1[(b, 'push')]:8.2f} {r1:9.2f} {c1:8.2f} | {v2[(b, 'push')]:8.2f} {r2:9.2f}"
+        print(f"{label(2 * b):>10} | {v1[(b, 'push')]:8.2f} {r1:9.2f} {c1:8.2f} | {v2[(b, 'push')]:8.2f} {r2:9.2f}"
               f" | {r1 - r2:7.2f} {c1 - r2:7.2f}")
+    print("input size = in1 + in2 (each half of it; the CSVs keep bytes_per_buffer); v2 also pushes a 64 B header line")
     print("start = v1.result - v2.result (writing out / size + ap_start instead of one header line)")
     print("call  = v1.call - v2.result (start + ap_done read + ap_continue, before v1's next call)")
 
