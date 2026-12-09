@@ -8,7 +8,7 @@ int main(int argc, char** argv) {
     long arg = cold_role(argc, argv);
     if (arg == -2) return run_cold(argv, "v1", {"start", "push", "result", "done", "call"});
 
-    // ---- child: one cold call of `arg` bytes per buffer
+    // ---- child: one cold call of `arg` bytes per input
     stop_on_signals();
     const size_t bytes = (size_t)arg;
     const uint32_t words = (uint32_t)(bytes / 4);

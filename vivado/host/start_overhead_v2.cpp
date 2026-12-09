@@ -9,7 +9,7 @@ int main(int argc, char** argv) {
     long arg = cold_role(argc, argv);
     if (arg == -2) return run_cold(argv, "v2", {"push", "result"});
 
-    // ---- child: one cold call of `arg` bytes per buffer
+    // ---- child: one cold call of `arg` bytes per input
     stop_on_signals();
     require_kernel("vadd_none");   // before anything touches the card: windows 2/3 may feed another kernel
     v2_require_idle();

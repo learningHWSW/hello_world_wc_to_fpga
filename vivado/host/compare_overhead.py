@@ -25,12 +25,12 @@ def main():
     except OSError as e:
         sys.exit(f"ERROR: {e.filename} not found (make run-v1 run-v2)")
     print("cold call, us")
-    hdr = f"{'buf size':>9} | {'v1 push':>8} {'v1 result':>9} {'v1 call':>8} | {'v2 push':>8} {'v2 result':>9}" \
+    hdr = f"{'input size':>10} | {'v1 push':>8} {'v1 result':>9} {'v1 call':>8} | {'v2 push':>8} {'v2 result':>9}" \
         + f" | {'start':>7} {'call':>7}"
     print(hdr + "\n" + "-" * len(hdr))
     for b in sorted({b for (b, m) in v1 if m == "result"} & {b for (b, m) in v2 if m == "result"}):
         r1, c1, r2 = v1[(b, "result")], v1[(b, "call")], v2[(b, "result")]
-        print(f"{label(b):>9} | {v1[(b, 'push')]:8.2f} {r1:9.2f} {c1:8.2f} | {v2[(b, 'push')]:8.2f} {r2:9.2f}"
+        print(f"{label(b):>10} | {v1[(b, 'push')]:8.2f} {r1:9.2f} {c1:8.2f} | {v2[(b, 'push')]:8.2f} {r2:9.2f}"
               f" | {r1 - r2:7.2f} {c1 - r2:7.2f}")
     print("start = v1.result - v2.result (writing out / size + ap_start instead of one header line)")
     print("call  = v1.call - v2.result (start + ap_done read + ap_continue, before v1's next call)")

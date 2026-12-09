@@ -372,7 +372,7 @@ inline std::string size_label(size_t b) {
     return std::to_string(b) + " B";
 }
 inline void print_header() {
-    std::cout << std::setw(9) << "buf size" << "  " << std::left << std::setw(10) << "metric" << std::right
+    std::cout << std::setw(10) << "input size" << "  " << std::left << std::setw(10) << "metric" << std::right
               << std::setw(11) << "first" << std::setw(10) << "min" << std::setw(10) << "median" << std::setw(10)
               << "mean" << std::setw(10) << "p99" << std::setw(11) << "max" << std::setw(12) << "first-med"
               << "   (us; first = 1st call of the size, the rest over the warm calls)\n";
@@ -382,7 +382,7 @@ inline void report(std::ostream& csv, const std::string& version, const std::str
     std::cout << std::fixed << std::setprecision(2);
     for (const Series& s : ss) {
         Summary m = summarize(s.warm);
-        std::cout << std::setw(9) << size_label(bytes) << "  " << std::left << std::setw(10) << s.metric
+        std::cout << std::setw(10) << size_label(bytes) << "  " << std::left << std::setw(10) << s.metric
                   << std::right << std::setw(11) << s.first << std::setw(10) << m.min << std::setw(10) << m.median
                   << std::setw(10) << m.mean << std::setw(10) << m.p99 << std::setw(11) << m.max << std::setw(12)
                   << s.first - m.median << "\n";
@@ -483,7 +483,7 @@ inline int run_cold(char** argv, const char* version, const std::vector<const ch
     std::cout << "==== start-overhead " << version << ": one cold call per size (first call of a fresh process), us ====\n";
     std::ofstream csv;
     std::string path;
-    std::cout << std::setw(9) << "buf size";
+    std::cout << std::setw(10) << "input size";
     for (const char* m : metrics) std::cout << std::setw(10) << m;
     std::cout << "\n";
     for (size_t bytes : SIZES) {
@@ -502,7 +502,7 @@ inline int run_cold(char** argv, const char* version, const std::vector<const ch
             for (const char* m : metrics) csv << "," << m << "_us";
             csv << "\n";
         }
-        std::cout << std::setw(9) << size_label(bytes);
+        std::cout << std::setw(10) << size_label(bytes);
         csv << std::fixed << std::setprecision(3) << version << "," << bytes;
         for (double x : res.v) {
             std::cout << std::setw(10) << x;

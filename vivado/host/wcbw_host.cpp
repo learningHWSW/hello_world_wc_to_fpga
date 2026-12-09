@@ -284,7 +284,7 @@ int main(int argc, char** argv) {
     if (!csv) die("cannot write " + csvFile);
     csv << "test,bytes_per_buffer,total_bytes,rtt_min_us,rtt_median_us,rtt_mean_us,"
            "bw_total_GBps,bw_read_GBps,bw_write_GBps,bw_eff_GBps,bw_total_peak_GBps\n";
-    std::cout << std::setw(12) << "buf size" << std::setw(14) << "PCIe bytes" << std::setw(13) << "RTT med(us)"
+    std::cout << std::setw(12) << "input size" << std::setw(14) << "PCIe bytes" << std::setw(13) << "RTT med(us)"
               << std::setw(13) << "RTT min(us)" << std::setw(12) << "BW tot" << std::setw(11) << "BW rd"
               << std::setw(11) << "BW wr" << std::setw(12) << "BW eff" << std::setw(12) << "BW peak" << std::setw(12)
               << "WC med(us)" << std::setw(12) << "WC rd BW" << std::setw(13) << "drain(us)"
