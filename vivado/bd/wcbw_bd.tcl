@@ -10,6 +10,8 @@
 #   hub --> push window 2 --AXIS--> vadd_none.in1,  push window 3 --AXIS--> vadd_none.in2,
 #   vadd_none.out --> sc_host (2nd slave) --> S_AXI_B; nothing in BAR2.
 #   vadd_push (version 1: args + ap_start per call) and vadd_none (version 2) then share every clock and path.
+#   Also vadd_pull (src_push/vadd_pull.cpp, version 3): vadd_push with in1 / in2 read from host memory by the kernel
+#   (m_axi gmem0 / gmem1 -> sc_host -> S_AXI_B, PCIe reads) instead of pushed by the CPU; control in BAR2 +0x20000.
 #
 # env WCBW_PCIE: gen3x16  (default) one Gen3 x16 link, as described below.
 #                gen4x8x4 the host bifurcates the slot x8 / x4 / x4 (BIOS); two Gen4 links, two XDMA bridges:
@@ -29,7 +31,8 @@
 # PCIe: XDMA 4.1 AXI-Bridge mode, Gen3 x16, 512-bit @ 250 MHz, ID 10ee:9f30 (no driver; host maps sysfs BAR files).
 #   BAR0 (64-bit, prefetchable, 16 MB) -> M_AXI_B @ AXI 0x0 -> hub: window p at p * 2 MB (0 = in1, 1 = in2)
 #        within a window: data 0x00_0000..0x0F_FFFF (line n of the stream at (n % 16384) * 64), registers 0x10_1000
-#   BAR2 (64-bit, 1 MB)                -> M_AXI_B @ AXI 0x40_0000_0000: vadd_push +0x30000, CMS +0x40000
+#   BAR2 (64-bit, 1 MB)                -> M_AXI_B @ AXI 0x40_0000_0000: vadd_pull +0x20000 (overhead design),
+#                                         vadd_push +0x30000, CMS +0x40000
 #   S_AXI_B  AXI 0x1000_0000_0000 + 1 TB -> PCIe address (AXI - 0x1000_0000_0000): host memory (iommu=pt)
 #
 # Clocks: XDMA axi_aclk 250 MHz (bridge, SmartConnects); clk_win (default 200 MHz) for hub, windows and vadd_push
@@ -61,7 +64,7 @@ set HOSTB 0x0000100000000000            ;# S_AXI_B window base (host memory)
 
 create_project -force wcbw $build -part $part
 set repos [list $top/build/hls_vadd_push/sol/impl/ip]
-if {$OH} { lappend repos $top/build/hls_vadd_none/sol/impl/ip }
+if {$OH} { lappend repos $top/build/hls_vadd_none/sol/impl/ip $top/build/hls_vadd_pull/sol/impl/ip }
 set_property ip_repo_paths $repos [current_project]
 update_ip_catalog
 add_files -norecurse [list $top/rtl/pir_push_window.v $top/rtl/pir_push_window_bd.v $top/rtl/pir_bypass_hub.v]
@@ -118,6 +121,13 @@ proc xdma_check {cell blk width speed {quad ""}} {
         if {[get_property CONFIG.$k $c] ne $v} { puts "ERROR: $cell $k = [get_property CONFIG.$k $c], wanted $v"; exit 1 }
     }
 }
+# M_AXI_B (BAR0/BAR2 writes -> AXI) may have 32 writes outstanding instead of the default 8. Each CPU line is one
+# 64 B write, so 8 in flight over the ~100 ns write-response round trip (SmartConnect clock crossing + hub) capped
+# the push at ~5.3 GB/s, the same from 1, 2 or 4 CPU cores (push_probe Table 4).
+set M_AXIB_WRITES 32
+# S_AXI_B's outstanding reads (c_s_axi_num_read) are fixed at 8 while the AXI slave interface is enabled (xdma 4.1
+# GUI): vadd_pull (v3) reads its inputs through it, 8 x 4 KiB bursts in flight = 32 KiB, ~16 GB/s at a 2 us read
+# round trip, above a Gen3 x16 link
 create_bd_cell -type ip -vlnv xilinx.com:ip:xdma:4.1 xdma_0
 if {$G4} { xdma_link xdma_0 PCIE4C_X1Y1 X8 16.0_GT/s GTY_Quad_227 } else { xdma_link xdma_0 PCIE4C_X1Y0 X16 8.0_GT/s }
 set_property -dict [list \
@@ -130,12 +140,18 @@ set_property -dict [list \
     CONFIG.pciebar2axibar_0 0x0000000000000000 CONFIG.pciebar2axibar_2 $KBASE \
     CONFIG.axibar_num 1 CONFIG.axibar_0 $HOSTB CONFIG.axibar_highaddr_0 0x000010FFFFFFFFFF \
     CONFIG.axibar2pciebar_0 0x0000000000000000 \
+    CONFIG.c_m_axi_num_write $M_AXIB_WRITES \
 ] [get_bd_cells xdma_0]
 set XQ {functional_mode pcie_blk_locn select_quad pl_link_cap_max_link_width pl_link_cap_max_link_speed axi_data_width
         axisten_freq pf0_device_id pf0_bar0_size pf0_bar0_scale pf0_bar0_prefetchable pf0_bar2_enabled pf0_bar2_size
-        pciebar2axibar_0 pciebar2axibar_2 axibar_0 axibar_highaddr_0 axibar2pciebar_0}
+        pciebar2axibar_0 pciebar2axibar_2 axibar_0 axibar_highaddr_0 axibar2pciebar_0 c_m_axi_num_write c_s_axi_num_read}
 if {$G4} { xdma_check xdma_0 PCIE4C_X1Y1 X8 16.0_GT/s GTY_Quad_227 } else { xdma_check xdma_0 PCIE4C_X1Y0 X16 8.0_GT/s }
 foreach q $XQ { puts "XDMA xdma_0 $q = [get_property CONFIG.$q [get_bd_cells xdma_0]]" }
+if {[get_property CONFIG.c_m_axi_num_write [get_bd_cells xdma_0]] != $M_AXIB_WRITES} {
+    puts "ERROR: xdma_0 c_m_axi_num_write did not take $M_AXIB_WRITES"; exit 1
+}
+
+puts "XDMA xdma_0 M_AXI_B NUM_WRITE_OUTSTANDING = [get_property CONFIG.NUM_WRITE_OUTSTANDING [get_bd_intf_pins xdma_0/M_AXI_B]]"
 connect_bd_net [pin refclk_buf/IBUF_OUT]      [pin xdma_0/sys_clk_gt]
 connect_bd_net [pin refclk_buf/IBUF_DS_ODIV2] [pin xdma_0/sys_clk]
 connect_bd_net [get_bd_ports pcie_perstn]     [pin xdma_0/sys_rst_n]
@@ -158,6 +174,7 @@ if {$G4} {   # link B: Gen4 x4, BAR0 only (push windows for in2); its S_AXI_B st
         CONFIG.pciebar2axibar_0 0x0000000000000000 \
         CONFIG.axibar_num 1 CONFIG.axibar_0 $HOSTB CONFIG.axibar_highaddr_0 0x000010FFFFFFFFFF \
         CONFIG.axibar2pciebar_0 0x0000000000000000 \
+        CONFIG.c_m_axi_num_write $M_AXIB_WRITES \
     ] [get_bd_cells xdma_1]
     xdma_check xdma_1 PCIE4C_X1Y0 X4 16.0_GT/s GTY_Quad_225
     foreach q $XQ { puts "XDMA xdma_1 $q = [get_property CONFIG.$q [get_bd_cells xdma_1]]" }
@@ -235,8 +252,13 @@ if {$OH} {   # ap_ctrl_none: clock + reset only; it starts running when ap_rst_n
     connect_bd_net $CLK_K [pin vadd_none_0/ap_clk]
     connect_bd_net $RST_K [pin vadd_none_0/ap_rst_n]
 }
+if {$OH} {   # version 3: ap_ctrl_chain like vadd_push, inputs read from host memory
+    create_bd_cell -type ip -vlnv wcbw.org:hls:vadd_pull:1.0 vadd_pull_0
+    connect_bd_net $CLK_K [pin vadd_pull_0/ap_clk]
+    connect_bd_net $RST_K [pin vadd_pull_0/ap_rst_n]
+}
 # the kernels this bitstream has (published with it, like the push windows: the host never touches a missing one)
-set KERNELS [expr {$OH ? {vadd_push vadd_none} : {vadd_push}}]
+set KERNELS [expr {$OH ? {vadd_push vadd_none vadd_pull} : {vadd_push}}]
 
 # SmartConnect helper: name, #SI, #MI, list of extra clocks; aclk / aresetn = XDMA xdma (link A unless given)
 proc sc {name nsi nmi {extra {}} {xdma xdma_0} {rst rst_x}} {
@@ -269,10 +291,11 @@ if {$G4} {   # link B: its own clock / reset domain, its own hub (in2 windows); 
     connect_bd_intf_net [ipin sc_bar_b/M00_AXI] [ipin hub_b/s_axi]
 }
 
-sc sc_ctrl 1 2 [list $CLK_K [pin clkgen/clk_50]]
+sc sc_ctrl 1 [expr {$OH ? 3 : 2}] [list $CLK_K [pin clkgen/clk_50]]
 connect_bd_intf_net [ipin sc_bar/M01_AXI] [ipin sc_ctrl/S00_AXI]
 connect_bd_intf_net [ipin sc_ctrl/M00_AXI] [ipin vadd_push_0/s_axi_control]
 connect_bd_intf_net [ipin sc_ctrl/M01_AXI] [ipin cms/s_axi_ctrl]
+if {$OH} { connect_bd_intf_net [ipin sc_ctrl/M02_AXI] [ipin vadd_pull_0/s_axi_control] }
 
 # push windows (spilling off: SPILL_LOG resets to 0 -> on-chip only, backpressure to the CPU when full)
 # {window, kernel input, hub}: with two links the in2 windows hang off link B's hub
@@ -301,9 +324,14 @@ foreach {p dst h} $WINS {
 
 # host memory side: vadd_push.out -> S_AXI_B (the SmartConnect crosses kernel clock -> XDMA clock);
 # overhead design: also vadd_none.out
-sc sc_host [expr {$OH ? 2 : 1}] 1 [list $CLK_K]
+sc sc_host [expr {$OH ? 5 : 1}] 1 [list $CLK_K]
 connect_bd_intf_net [ipin vadd_push_0/m_axi_gmem2] [ipin sc_host/S00_AXI]
-if {$OH} { connect_bd_intf_net [ipin vadd_none_0/m_axi_gmem2] [ipin sc_host/S01_AXI] }
+if {$OH} {
+    connect_bd_intf_net [ipin vadd_none_0/m_axi_gmem2] [ipin sc_host/S01_AXI]
+    connect_bd_intf_net [ipin vadd_pull_0/m_axi_gmem0] [ipin sc_host/S02_AXI]   ;# in1 (reads)
+    connect_bd_intf_net [ipin vadd_pull_0/m_axi_gmem1] [ipin sc_host/S03_AXI]   ;# in2 (reads)
+    connect_bd_intf_net [ipin vadd_pull_0/m_axi_gmem2] [ipin sc_host/S04_AXI]   ;# out
+}
 connect_bd_intf_net [ipin sc_host/M00_AXI] [ipin xdma_0/S_AXI_B]
 
 # ------------------------------------------------------------------ address map
@@ -326,6 +354,12 @@ assign_bd_address -target_address_space [get_bd_addr_spaces vadd_push_0/Data_m_a
 if {$OH} {   # vadd_none: offset=off, the header's address is the bus address (HOSTB + host physical address)
     assign_bd_address -target_address_space [get_bd_addr_spaces vadd_none_0/Data_m_axi_gmem2] \
         [get_bd_addr_segs xdma_0/S_AXI_B/*] -offset $HOSTB -range 1T
+    assign_bd_address -target_address_space $M_AXI_B [get_bd_addr_segs vadd_pull_0/s_axi_control/*] \
+        -offset [expr {$KBASE + 0x20000}] -range 64K
+    foreach g {gmem0 gmem1 gmem2} {
+        assign_bd_address -target_address_space [get_bd_addr_spaces vadd_pull_0/Data_m_axi_$g] \
+            [get_bd_addr_segs xdma_0/S_AXI_B/*] -offset $HOSTB -range 1T
+    }
 }
 
 validate_bd_design

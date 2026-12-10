@@ -38,6 +38,7 @@ using clk = std::chrono::steady_clock;
 
 static const uint64_t HOSTB = 0x0000100000000000ull;   // S_AXI_B window base (bd: HOSTB)
 static const uint64_t K_PUSH = 0x30000;                 // vadd_push control in BAR2 (vadd_none has no registers)
+static const uint64_t K_PULL = 0x20000;                 // vadd_pull (v3) control in BAR2 (overhead bitstream)
 static const size_t HUGE = 1ull << 30;
 static const int NWIN = 8;                              // hub windows (0/1 = vadd_push, 2/3 = vadd_none)
 static const uint64_t WIN_LINES = 16384, WIN_REG = 0x101000;   // window p's base: links::Links::window_base
@@ -212,6 +213,7 @@ struct Card {
     uint8_t* H = nullptr;
     uint64_t hphys = 0;
     uint32_t *src1 = nullptr, *src2 = nullptr, *out = nullptr, *ref = nullptr;
+    uint8_t* in1h = nullptr;   // v2: its header line, then in1 (the same data as src1); page-aligned
     uint64_t out_axi = 0;   // kernel (AXI) address of out: S_AXI_B window + physical address
     uint64_t axi(const void* p) const { return HOSTB + hphys + (uint64_t)(static_cast<const uint8_t*>(p) - H); }   // any host buffer
     Kernel kernel(uint64_t off) { return Kernel{bar2 + off}; }
@@ -253,11 +255,14 @@ inline Card open_card(size_t max_bytes) {   // max_bytes: largest buffer to fill
     c.src2 = reinterpret_cast<uint32_t*>(c.H + (256u << 20));
     c.out = reinterpret_cast<uint32_t*>(c.H + (512u << 20));
     c.ref = reinterpret_cast<uint32_t*>(c.H + (768u << 20));
+    c.in1h = c.H + (128u << 20);   // in src1's 256 MB, far past its data (1 MiB at most)
     c.out_axi = HOSTB + c.hphys + (512u << 20);
+    uint32_t* in1h_data = reinterpret_cast<uint32_t*>(c.in1h + 64);
     for (size_t i = 0; i < max_bytes / 4; ++i) {
         c.src1[i] = (uint32_t)i;
         c.src2[i] = (uint32_t)(3 * i + 7);
         c.ref[i] = c.src1[i] + c.src2[i];
+        in1h_data[i] = c.src1[i];
     }
     std::cout << "host buffers: 1 GB hugepage @ phys 0x" << std::hex << c.hphys << std::dec << "\n";
     return c;
@@ -300,6 +305,28 @@ inline void push_inputs(Card& c, int w1, int w2, size_t bytes) {
         size_t n = std::min(CHUNK, bytes - off);
         c.win.push(w1, reinterpret_cast<const uint8_t*>(c.src1) + off, n);
         c.win.push(w2, reinterpret_cast<const uint8_t*>(c.src2) + off, n);
+    }
+    _mm_sfence();
+}
+// v2 (vadd_none): its header line {size in words, out} sits right in front of in1 in host memory (c.in1h), and
+// header + in1 go out as one stream, so every line has the same offset in its source page as in its window page, as
+// in v1. A header pushed on its own would put each in1 line 64 B further into its window page than into its source
+// page; wc_copy's reads then look like the writes still queued in the CPU (the CPU compares only the offset within
+// a 4 KiB page: "4K aliasing") and it waits for each slow BAR write: ~1.2 instead of ~5.9 GB/s (push_probe).
+inline void v2_header(Card& c, size_t bytes) {   // untimed
+    uint32_t* h = reinterpret_cast<uint32_t*>(c.in1h);
+    std::memset(h, 0, 64);
+    h[0] = (uint32_t)(bytes / 4);                // src_push/vadd_none.cpp: bits 31:0 size (words)
+    h[2] = (uint32_t)c.out_axi;                  // bits 127:64 out
+    h[3] = (uint32_t)(c.out_axi >> 32);
+    _mm_mfence();
+}
+// timed: header + in1 into w1, in2 into w2, interleaved in CHUNK pieces as push_inputs
+inline void push_inputs_v2(Card& c, int w1, int w2, size_t bytes) {
+    for (size_t off = 0; off < bytes + 64; off += CHUNK) {
+        c.win.push(w1, c.in1h + off, std::min(CHUNK, bytes + 64 - off));
+        if (off < bytes)
+            c.win.push(w2, reinterpret_cast<const uint8_t*>(c.src2) + off, std::min(CHUNK, bytes - off));
     }
     _mm_sfence();
 }

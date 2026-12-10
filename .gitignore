@@ -10,8 +10,10 @@ vivado/host/wcbw_host
 vivado/host/wc_size
 vivado/host/wc_latency
 vivado/host/win_probe
+vivado/host/push_probe
 vivado/host/start_overhead_v1
 vivado/host/start_overhead_v2
+vivado/host/start_overhead_v3
 
 # ---------------------------------------------------------------- tool scratch files
 .Xil/
